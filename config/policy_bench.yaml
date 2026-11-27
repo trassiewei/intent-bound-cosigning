@@ -1,0 +1,9 @@
+# Policy for latency benchmarking only: rate limits lifted so 1000 sequential signatures
+# can be measured. All other checks are identical to config/policy.yaml.
+rate_limit:
+  per_verifier_per_minute: 1000000
+human:
+  max_pending: 3
+  freeze_after_rejects: 3
+clock_skew_seconds: 30
+g_session_ttl_seconds: 60

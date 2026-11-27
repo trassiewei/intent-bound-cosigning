@@ -103,3 +103,11 @@ def test_jcs_rejects_float_and_dup_keys(system):
     sm = system.agent.request_action(payment(), AIR)["signed_message"]
     bad = {**sm, "action": {**sm["action"], "amount": {"value": 489.0, "currency": "USD"}}}
     assert system.verifiers[AIR].verify(bad, AIR).code == "schema_invalid"
+
+
+def test_denied_requests_leave_no_live_nonces(system):
+    """Regression: A must not run round 1 before G approves (session exhaustion)."""
+    for i in range(30):
+        assert system.agent.request_action(payment(payee=HOTEL, name="Example Hotel",
+                                                   ref=f"d-{i}"), HOTEL)["status"] != "signed"
+    assert system.agent.request_action(payment(), AIR)["status"] == "signed"

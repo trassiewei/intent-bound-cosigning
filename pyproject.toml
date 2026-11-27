@@ -15,7 +15,11 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.5"]
+dev = [
+    "matplotlib>=3.11.2",
+    "pytest>=8",
+    "ruff>=0.5",
+]
 
 [tool.uv]
 package = false

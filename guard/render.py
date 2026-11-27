@@ -45,6 +45,7 @@ def fields(m: dict, payees: dict) -> dict:
         "unverified_desc": a.get("desc"),
     }
     amt = action_amount(a)
+    out["amount_value"] = amt["value"] if amt else 0
     if amt:
         out["amount"] = fmt_amount(amt)
     if a["type"] == "delegate":

@@ -45,3 +45,6 @@ smoke:
 
 demo: up
 	$(PY) -m scripts.demo
+
+eval: $(SIDECAR)
+	$(PY) -m eval.run

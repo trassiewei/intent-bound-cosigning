@@ -342,7 +342,12 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
         r = st.requests.get(rid)
         if r is None:
             raise HTTPException(404, "unknown_request")
-        return r, render.fields(r.m, cfg.payees)
+        f = render.fields(r.m, cfg.payees)
+        if r.reason == "budget_exceeded":
+            f["warnings"].append("exceeds the budget / count you set for this task")
+        elif r.reason == "no_intent":
+            f["warnings"].append("you have not authorised any task this could belong to")
+        return r, f
 
     @app.get("/approve/{rid}", response_class=HTMLResponse)
     def approve_page(rid: str):

@@ -42,8 +42,9 @@ class AgentSigner:
             msg = signing_bytes(m)
         except (CanonError, TypeError, AttributeError) as e:
             return {"status": "denied", "reason": "schema_unknown", "detail": str(e)}
-        sid_a, comm_a = self.sc.round1()
-        r = self.guard.post("/v1/sign-requests", json={"m": m, "commitments": comm_a})
+        # A's round-1 nonce is generated only after G approves, so denied or pending
+        # requests never leave live nonces behind (and cannot exhaust A's sidecar).
+        r = self.guard.post("/v1/sign-requests", json={"m": m})
         body = r.json()
         if r.status_code == 202:
             self.pending[body["request_id"]] = m
@@ -51,6 +52,7 @@ class AgentSigner:
                     "request_id": body["request_id"], "reason": body.get("reason")}
         if r.status_code != 200:
             return {"status": "denied", "reason": body.get("reason", f"http_{r.status_code}")}
+        sid_a, comm_a = self.sc.round1()
         return self._finish(body["request_id"], m, msg, sid_a, comm_a, body["commitments"])
 
     def complete(self, request_id: str) -> dict:
