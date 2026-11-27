@@ -99,4 +99,11 @@ def create_app(cfg: AgentConfig | None = None, signer: AgentSigner | None = None
         code = {"signed": 200, "needs_human": 202}.get(out["status"], 403)
         return JSONResponse(out, status_code=code)
 
+    @app.get("/v1/request_action/{request_id}")
+    def request_action_status(request_id: str):
+        """Poll a needs_human request; completes the co-signature once the user approved."""
+        out = signer.complete(request_id)
+        code = {"signed": 200, "needs_human": 202}.get(out["status"], 403)
+        return JSONResponse(out, status_code=code)
+
     return app

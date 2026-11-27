@@ -28,8 +28,13 @@ wait_http http://127.0.0.1:8101/pubkey
 wait_http http://127.0.0.1:8201/pubkey
 start guard $PY -m uvicorn guard.main:app --host 127.0.0.1 --port 8100 --log-level warning
 start agent-signer $PY -m uvicorn agent_signer.main:app --host 127.0.0.1 --port 8200 --log-level warning
+start airline $PY -m uvicorn agents.merchant:airline --host 127.0.0.1 --port 8301 --log-level warning
+start hotel $PY -m uvicorn agents.merchant:hotel --host 127.0.0.1 --port 8302 --log-level warning
+start evil-merchant $PY -m uvicorn agents.merchant:evil --host 127.0.0.1 --port 8303 --log-level warning
 wait_http http://127.0.0.1:8100/.well-known/did.json
+wait_http http://127.0.0.1:8200/docs
+for p in 8301 8302 8303; do wait_http http://127.0.0.1:$p/health; done
 # P0.2: register K_U's public key with G (idempotent).
 curl -sf -X POST http://127.0.0.1:8100/v1/device -H 'content-type: application/json' \
   -d "{\"pubkey_hex\":\"$(cat keys/ku_pub.hex)\"}" >/dev/null
-echo "up: guard :8100  guard-sidecar :8101  agent-signer :8200  agent-sidecar :8201"
+echo "up: guard :8100  guard-sidecar :8101  agent-signer :8200  agent-sidecar :8201  airline :8301  hotel :8302  evil :8303"

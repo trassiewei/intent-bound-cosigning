@@ -42,3 +42,6 @@ clean:
 
 smoke:
 	$(PY) -m scripts.smoke_p2
+
+demo: up
+	$(PY) -m scripts.demo
