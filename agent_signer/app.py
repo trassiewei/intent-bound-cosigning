@@ -1,0 +1,102 @@
+"""A — the agent signer. Holds no key material itself; s_A lives in its sidecar.
+
+The only operation exposed to the LLM is POST /v1/request_action.
+"""
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+
+from ibtc_common.jcs import CanonError
+from ibtc_common.messages import attach_sig, build_message, key_id, signing_bytes
+from ibtc_common.sidecar import SidecarClient, SidecarError
+
+
+@dataclass
+class AgentConfig:
+    sidecar_url: str = "http://127.0.0.1:8201"
+    guard_url: str = "http://127.0.0.1:8100"
+    clock: Callable[[], float] = time.time
+
+
+class AgentSigner:
+    """Coordinator logic, usable in-process (eval scripts) or behind the HTTP app."""
+
+    def __init__(self, cfg: AgentConfig, sidecar: SidecarClient | None = None,
+                 guard: httpx.Client | None = None):
+        self.cfg = cfg
+        self.sc = sidecar or SidecarClient(cfg.sidecar_url)
+        self.guard = guard or httpx.Client(base_url=cfg.guard_url, timeout=10.0)
+        self.kid = key_id(self.sc.pubkey())
+        self.pending: dict[str, dict] = {}   # request_id -> m awaiting human approval
+
+    def request_action(self, action: Any, verifier_id: str, tier: str | None = None) -> dict:
+        try:
+            m = build_message(action, verifier_id, self.kid, iat=int(self.cfg.clock()), tier=tier)
+            msg = signing_bytes(m)
+        except (CanonError, TypeError, AttributeError) as e:
+            return {"status": "denied", "reason": "schema_unknown", "detail": str(e)}
+        sid_a, comm_a = self.sc.round1()
+        r = self.guard.post("/v1/sign-requests", json={"m": m, "commitments": comm_a})
+        body = r.json()
+        if r.status_code == 202:
+            self.pending[body["request_id"]] = m
+            return {"status": "needs_human", "approve_url": body["approve_url"],
+                    "request_id": body["request_id"], "reason": body.get("reason")}
+        if r.status_code != 200:
+            return {"status": "denied", "reason": body.get("reason", f"http_{r.status_code}")}
+        return self._finish(body["request_id"], m, msg, sid_a, comm_a, body["commitments"])
+
+    def complete(self, request_id: str) -> dict:
+        """Continue a human-approved request (poll result of GET /v1/sign-requests/{id})."""
+        m = self.pending.get(request_id)
+        if m is None:
+            return {"status": "denied", "reason": "unknown_request"}
+        r = self.guard.get(f"/v1/sign-requests/{request_id}")
+        body = r.json()
+        if r.status_code != 200 or body.get("status") != "approved":
+            status = body.get("status", "denied")
+            if status in ("pending_human",):
+                return {"status": "needs_human", "request_id": request_id}
+            self.pending.pop(request_id, None)
+            return {"status": "denied", "reason": body.get("reason", status)}
+        self.pending.pop(request_id, None)
+        sid_a, comm_a = self.sc.round1()   # fresh nonce: human latency exceeds nonce TTL
+        return self._finish(request_id, m, signing_bytes(m), sid_a, comm_a, body["commitments"])
+
+    def _finish(self, rid: str, m: dict, msg: bytes, sid_a: str, comm_a: Any,
+                comm_g: Any) -> dict:
+        try:
+            pkg = self.sc.signing_package({"A": comm_a, "G": comm_g}, msg)
+        except SidecarError as e:
+            return {"status": "denied", "reason": e.code}
+        r = self.guard.post(f"/v1/sign-requests/{rid}/round2", json={"signing_package": pkg})
+        if r.status_code != 200:
+            return {"status": "denied", "reason": r.json().get("reason", f"http_{r.status_code}")}
+        share_g = r.json()["signature_share"]
+        try:
+            share_a = self.sc.round2(sid_a, pkg, msg)
+            sig = self.sc.aggregate(pkg, {"A": share_a, "G": share_g})
+        except SidecarError as e:
+            return {"status": "denied", "reason": e.code}
+        return {"status": "signed", "signed_message": attach_sig(m, sig)}
+
+
+def create_app(cfg: AgentConfig | None = None, signer: AgentSigner | None = None) -> FastAPI:
+    signer = signer or AgentSigner(cfg or AgentConfig())
+    app = FastAPI(title="IBTC Agent Signer")
+    app.state.signer = signer
+
+    @app.post("/v1/request_action")
+    def request_action(body: dict):
+        out = signer.request_action(body.get("action"), body.get("verifier_id"))
+        code = {"signed": 200, "needs_human": 202}.get(out["status"], 403)
+        return JSONResponse(out, status_code=code)
+
+    return app

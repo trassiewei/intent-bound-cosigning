@@ -1,0 +1,82 @@
+"""Minimal did:web support: DID document construction and resolution.
+
+Y is published only in the DID document served by G (SPEC Q1 / constraint 6).
+For the local demo, did:web:localhost%3APORT resolves over plain http; this is
+a documented simulation (production did:web is https-only).
+"""
+from __future__ import annotations
+
+import base64
+from urllib.parse import unquote
+
+import httpx
+
+from .messages import key_id
+
+
+def _b64u(b: bytes) -> str:
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def _unb64u(s: str) -> bytes:
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def did_to_url(did: str) -> str:
+    if not did.startswith("did:web:"):
+        raise ValueError("not did:web")
+    parts = [unquote(p) for p in did[len("did:web:"):].split(":")]
+    host, path = parts[0], parts[1:]
+    scheme = "http" if host.split(":")[0] in ("localhost", "127.0.0.1") else "https"
+    suffix = "/".join(path) + "/did.json" if path else ".well-known/did.json"
+    return f"{scheme}://{host}/{suffix}"
+
+
+def did_document(did: str, y: bytes, status: str = "active") -> dict:
+    vm = f"{did}#ibtc-{key_id(y)[:16]}"
+    return {
+        "@context": ["https://www.w3.org/ns/did/v1", "https://w3id.org/security/suites/jws-2020/v1"],
+        "id": did,
+        "verificationMethod": [{
+            "id": vm,
+            "type": "JsonWebKey2020",
+            "controller": did,
+            "publicKeyJwk": {"kty": "OKP", "crv": "Ed25519", "x": _b64u(y)},
+        }],
+        "assertionMethod": [vm],
+        "ibtc": {"key_id": key_id(y), "status": status},
+    }
+
+
+def keys_from_document(doc: dict, did: str) -> dict[str, bytes]:
+    """Return {key_id: Y} for active Ed25519 assertion keys in a DID document."""
+    if doc.get("id") != did:
+        raise ValueError("DID document id mismatch")
+    if doc.get("ibtc", {}).get("status", "active") != "active":
+        return {}
+    assertion = set(doc.get("assertionMethod", []))
+    out = {}
+    for vm in doc.get("verificationMethod", []):
+        jwk = vm.get("publicKeyJwk", {})
+        if vm.get("id") in assertion and jwk.get("kty") == "OKP" and jwk.get("crv") == "Ed25519":
+            y = _unb64u(jwk["x"])
+            if len(y) == 32:
+                out[key_id(y)] = y
+    return out
+
+
+class DidWebResolver:
+    """Fetches DID documents. `client` may be any httpx.Client (e.g. a TestClient)."""
+
+    def __init__(self, client: httpx.Client | None = None, clients: dict | None = None):
+        self._client = client or httpx.Client(timeout=5.0)
+        self._clients = clients or {}  # optional per-DID client override (tests)
+
+    def resolve(self, did: str) -> dict:
+        client = self._clients.get(did, self._client)
+        url = did_to_url(did)
+        if client is not self._client:  # base_url-bound test client: use path only
+            url = "/" + url.split("/", 3)[3]
+        r = client.get(url)
+        r.raise_for_status()
+        return r.json()

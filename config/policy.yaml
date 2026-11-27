@@ -1,0 +1,8 @@
+# G's deterministic policy knobs (no LLM). See SPEC 「策略引擎」.
+rate_limit:
+  per_verifier_per_minute: 10
+human:
+  max_pending: 3              # Q3: at most 3 concurrent human approvals
+  freeze_after_rejects: 3     # Q3: consecutive user rejections -> freeze
+clock_skew_seconds: 30
+g_session_ttl_seconds: 60     # G's round-1 nonce lifetime; reservation rolls back after this

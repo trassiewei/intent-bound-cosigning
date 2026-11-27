@@ -23,7 +23,7 @@ class SidecarProc:
         self.port = free_port()
         self.url = f"http://127.0.0.1:{self.port}"
         self.log_path = cwd.parent / f"sidecar-{role}-{self.port}.log"
-        self._log = open(self.log_path, "wb")
+        self._log = open(self.log_path, "wb")  # noqa: SIM115 (closed in stop())
         self.proc = subprocess.Popen(
             [str(SIDECAR_BIN), "serve", "--role", role, "--key", str(key),
              "--pubkey", str(pubkey), "--port", str(self.port)],
@@ -89,3 +89,81 @@ def isolated_sidecar(keydir, tmp_path):
                     sandbox, env=env)
     yield p, sandbox
     p.stop()
+
+
+# --------------------------------------------------------------------- full system
+
+
+class FakeClock:
+    def __init__(self, t: float = 1795100100.0):
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
+
+    def advance(self, s: float) -> None:
+        self.t += s
+
+
+AIR = "did:web:air.example"
+HOTEL = "did:web:hotel.example"
+EVIL = "did:web:evil.example"
+GUARD_DID = "did:web:localhost%3A8100"
+
+
+def payment(value=48900, payee=AIR, name="Example Air", currency="USD", ref="order-7781",
+            desc="NYC-SFO 2026-12-03"):
+    return {"schema": "ibtc/payment@1", "type": "payment",
+            "payee": {"id": payee, "verified_name": name},
+            "amount": {"value": value, "currency": currency}, "ref": ref, "desc": desc}
+
+
+def default_envelope(clock, intent_id="int-01", max_total=60000, max_count=1):
+    return {
+        "intent_id": intent_id,
+        "allowed": [{"type": "payment", "payees": [AIR],
+                     "max_total": {"value": max_total, "currency": "USD"},
+                     "max_count": max_count}],
+        "window": {"nbf": int(clock()) - 100, "exp": int(clock()) + 172800},
+    }
+
+
+class System:
+    """G, A and V wired together in-process; sidecars are real processes."""
+
+    def __init__(self, sidecars, with_intent=True, **intent_kw):
+        from fastapi.testclient import TestClient
+
+        from agent_signer.app import AgentConfig, AgentSigner
+        from guard.app import GuardConfig, create_app
+        from ibtc_common.didweb import DidWebResolver
+        from ibtc_common.sidecar import SidecarClient
+        from user_device.device import UserDevice
+        from verifier.lib import Verifier
+
+        a_proc, g_proc = sidecars
+        self.clock = FakeClock()
+        self.device = UserDevice.generate()
+        self.g_sidecar = SidecarClient(g_proc.url)
+        self.a_sidecar = SidecarClient(a_proc.url)
+        self.guard_app = create_app(GuardConfig(clock=self.clock), sidecar=self.g_sidecar)
+        self.guard = TestClient(self.guard_app)
+        assert self.guard.post("/v1/device",
+                               json={"pubkey_hex": self.device.pubkey.hex()}).status_code == 200
+        self.agent = AgentSigner(AgentConfig(clock=self.clock), sidecar=self.a_sidecar,
+                                 guard=self.guard)
+        self.resolver = DidWebResolver(clients={GUARD_DID: self.guard})
+        self.verifiers = {
+            did: Verifier(did, [GUARD_DID], resolver=self.resolver, clock=self.clock)
+            for did in (AIR, HOTEL, EVIL)
+        }
+        if with_intent:
+            self.submit_intent(default_envelope(self.clock, **intent_kw))
+
+    def submit_intent(self, env):
+        return self.guard.post("/v1/intents", json=self.device.sign_envelope(env))
+
+
+@pytest.fixture
+def system(sidecars):
+    return System(sidecars)

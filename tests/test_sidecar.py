@@ -51,7 +51,7 @@ def test_single_share_cannot_aggregate(clients):
         a.signing_package({"A": comm_a}, MSG)
     assert e.value.code == "not_enough_signers"
     # ...nor aggregate from its own share only.
-    sid_g, comm_g = g.round1()
+    _sid_g, comm_g = g.round1()
     pkg = a.signing_package({"A": comm_a, "G": comm_g}, MSG)
     share_a = a.round2(sid_a, pkg, MSG)
     with pytest.raises(SidecarError) as e:
@@ -76,7 +76,7 @@ def test_round2_rejects_unexpected_message(clients):
 
 def test_nonce_single_use(clients):
     a, g = clients
-    sid_a, comm_a = a.round1()
+    _sid_a, comm_a = a.round1()
     sid_g, comm_g = g.round1()
     pkg = a.signing_package({"A": comm_a, "G": comm_g}, MSG)
     g.round2(sid_g, pkg, MSG)

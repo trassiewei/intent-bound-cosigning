@@ -1,0 +1,11 @@
+# Registry G trusts for counterparty identity and class (SPEC Q5; local YAML simulation).
+# verified_name must come from here, never from the counterparty's own claim.
+did:web:air.example:
+  name: Example Air
+  class: airline
+did:web:hotel.example:
+  name: Example Hotel
+  class: hotel
+did:web:evil.example:
+  name: Evil Merchant LLC
+  class: retail
