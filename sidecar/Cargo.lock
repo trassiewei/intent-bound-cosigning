@@ -882,11 +882,13 @@ dependencies = [
  "axum",
  "base64",
  "clap",
+ "curve25519-dalek",
  "frost-ed25519",
  "hex",
  "rand",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
 ]
 
