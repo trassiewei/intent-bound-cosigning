@@ -16,6 +16,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import yaml
@@ -25,6 +26,8 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from nacl.exceptions import BadSignatureError
 from nacl.signing import VerifyKey
 
+from ibtc_common.chanauth import HEADER as AUTH_HEADER
+from ibtc_common.chanauth import ShareAuthVerifier, role_proof_message
 from ibtc_common.didweb import did_document
 from ibtc_common.jcs import CanonError, jcs, parse
 from ibtc_common.messages import approval_digest, key_id
@@ -77,6 +80,7 @@ class GuardConfig:
     clock: Callable[[], float] = time.time
     audit_path: Path | None = None       # None: in-memory chain only (tests)
     counter_path: Path | None = None     # monotonic counter (TPM stand-in)
+    require_agent_auth: bool = True      # A must prove possession of s_A on every call
 
 
 @dataclass
@@ -106,6 +110,11 @@ class GuardState:
         self.consecutive_rejects = 0
         self.used_cmd_nonces: set[str] = set()
         self.drafts: dict[str, dict] = {}
+        self.revoked = False                       # identity revoked (permanent)
+        self.revoked_reason: str | None = None
+        self.ceremony: dict | None = None          # open lifecycle ceremony
+        self.pending_device: dict | None = None    # time-locked K_U recovery
+        self.shares: dict[str, bytes] = {}         # public verifying shares (A, G, R)
 
 
 def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = None) -> FastAPI:
@@ -115,6 +124,8 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
     kid = key_id(y)
     st = GuardState()
     st.ku_pub = cfg.ku_pub
+    st.shares = sc.verifying_shares()
+    chan = ShareAuthVerifier(cfg.clock)
     engine = PolicyEngine(cfg.policy, cfg.payees, kid)
     ttl = cfg.policy.get("g_session_ttl_seconds", 60)
     audit = AuditLog(cfg.audit_path, cfg.counter_path)
@@ -159,6 +170,59 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
         st.frozen, st.frozen_reason = True, reason
         log({"t": "freeze", "reason": reason})
 
+    def blocked() -> str | None:
+        """Signer-side lifecycle state: if set, G co-signs nothing (no verifier involved)."""
+        if st.revoked:
+            return "revoked"
+        if st.ceremony and st.ceremony["op"] == "rotate_agent":
+            return FROZEN          # A is being replaced: nothing signs until it is done
+        if st.frozen:
+            return FROZEN
+        return None
+
+    def apply_pending_device() -> None:
+        pd = st.pending_device
+        if pd and now() >= pd["activate_at"]:
+            st.ku_pub = bytes.fromhex(pd["pubkey"])
+            st.pending_device = None
+            st.consecutive_rejects = 0
+            log({"t": "device_rotated", "pubkey": pd["pubkey"]})
+
+    def verify_user_cmd(body: dict, ops: tuple[str, ...], allow_r: bool = False):
+        """Check a user command {cmd:{op,ts,nonce,...}, sig | r_proof}. Returns (cmd, who)
+        or (None, JSONResponse). Caller holds st.lock."""
+        cmd = body.get("cmd")
+        if not isinstance(cmd, dict) or cmd.get("op") not in ops \
+                or not isinstance(cmd.get("ts"), int) or not isinstance(cmd.get("nonce"), str):
+            return None, JSONResponse({"ok": False, "reason": "bad_command"}, 400)
+        apply_pending_device()
+        if abs(cmd["ts"] - now()) > 300 or cmd["nonce"] in st.used_cmd_nonces:
+            return None, JSONResponse({"ok": False, "reason": "stale_or_replayed"}, 403)
+        try:
+            digest = hashlib.sha256(jcs(cmd)).digest()
+        except CanonError:
+            return None, JSONResponse({"ok": False, "reason": "bad_command"}, 400)
+        who = None
+        if st.ku_pub is not None and verify_ku(st.ku_pub, digest, body.get("sig")):
+            who = "user"
+        elif allow_r and verify_ku(st.shares.get("R", b"\0" * 32),
+                                   role_proof_message(cmd["op"], digest), body.get("r_proof"),
+                                   raw=True):
+            who = "R"
+        if who is None:
+            return None, JSONResponse({"ok": False, "reason": "bad_device_sig"}, 403)
+        st.used_cmd_nonces.add(cmd["nonce"])
+        return cmd, who
+
+    async def agent_body(request: Request) -> tuple[bytes, JSONResponse | None]:
+        """Share-bound channel authentication of A (proof of possession of s_A)."""
+        raw = await request.body()
+        if cfg.require_agent_auth and not chan.verify(
+                request.headers.get(AUTH_HEADER), request.method, request.url.path, raw,
+                st.shares, "A"):
+            return raw, JSONResponse({"status": "denied", "reason": "agent_auth_failed"}, 401)
+        return raw, None
+
     def g_round1(r: SignRequest) -> None:
         r.sid_g, r.commitments_g = sc.round1()
         r.round1_at = cfg.clock()
@@ -167,11 +231,13 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
 
     @app.get("/.well-known/did.json")
     def did_json():
-        return did_document(cfg.did, y, status="active")
+        return did_document(cfg.did, y, status="revoked" if st.revoked else "active")
 
     @app.get("/v1/status")
     def status():
         return {"frozen": st.frozen, "frozen_reason": st.frozen_reason,
+                "revoked": st.revoked, "ceremony": (st.ceremony or {}).get("op"),
+                "pending_device": bool(st.pending_device),
                 "audit_seq": len(audit.entries), "audit_head": audit.head}
 
     @app.post("/v1/device")
@@ -198,6 +264,7 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
 
     def submit_intent(env: dict):
         with st.lock:
+            apply_pending_device()
             try:
                 it = parse_intent(env, st.ku_pub)
             except IntentError as e:
@@ -213,7 +280,13 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
 
     @app.post("/v1/sign-requests")
     async def sign_request_http(request: Request):
-        body = await strict_json(request)
+        raw, denied = await agent_body(request)
+        if denied:
+            return denied
+        try:
+            body = parse(raw)
+        except CanonError:
+            body = None
         return await run_in_threadpool(sign_request, body if isinstance(body, dict) else {})
 
     def sign_request(body: dict):
@@ -226,7 +299,11 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
             expire_stale()
             if msg is None:
                 return JSONResponse({"status": "denied", "reason": "schema_unknown"}, 403)
-            d = engine.evaluate(m, st.intents, now(), st.frozen)
+            b = blocked()
+            if b:
+                log({"t": "deny", "msg_h": hashlib.sha256(msg).hexdigest(), "reason": b})
+                return JSONResponse({"status": "denied", "reason": b}, 403)
+            d = engine.evaluate(m, st.intents, now(), False)
             rid = secrets.token_urlsafe(16)
             r = SignRequest(rid, m, msg, status="denied", reason=d.reason,
                             reservation=d.reservation, created=cfg.clock())
@@ -261,6 +338,12 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
             }, 202)
 
     @app.get("/v1/sign-requests/{rid}")
+    async def sign_request_status_http(rid: str, request: Request):
+        _, denied = await agent_body(request)
+        if denied:
+            return denied
+        return await run_in_threadpool(sign_request_status, rid)
+
     def sign_request_status(rid: str):
         with st.lock:
             expire_stale()
@@ -271,20 +354,34 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
             if r.reason:
                 out["reason"] = r.reason
             if r.status == "approved":
+                b = blocked()
+                if b:
+                    return {"status": "denied", "request_id": rid, "reason": b}
                 if r.sid_g is None:   # human-approved: round 1 happens now, nonce fresh
                     g_round1(r)
                 out["commitments"] = r.commitments_g
             return out
 
     @app.post("/v1/sign-requests/{rid}/round2")
+    async def sign_round2_http(rid: str, request: Request):
+        raw, denied = await agent_body(request)
+        if denied:
+            return denied
+        try:
+            body = parse(raw)
+        except CanonError:
+            body = None
+        return await run_in_threadpool(sign_round2, rid, body if isinstance(body, dict) else {})
+
     def sign_round2(rid: str, body: dict):
         with st.lock:
             expire_stale()
             r = st.requests.get(rid)
             if r is None:
                 raise HTTPException(404, "unknown_request")
-            if st.frozen:
-                return JSONResponse({"status": "denied", "reason": FROZEN}, 403)
+            b = blocked()
+            if b:
+                return JSONResponse({"status": "denied", "reason": b}, 403)
             if r.status != "approved" or r.sid_g is None:
                 if r.tier_human and r.status == "pending_human":
                     log({"t": "alert", "rid": rid, "reason": TIER_FORGED})
@@ -377,11 +474,13 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
         decision, sig = body.get("decision"), body.get("sig")
         with st.lock:
             expire_stale()
+            apply_pending_device()
             r = st.requests.get(rid)
             if r is None:
                 raise HTTPException(404, "unknown_request")
-            if st.frozen:
-                return JSONResponse({"ok": False, "reason": FROZEN}, 403)
+            b = blocked()
+            if b:
+                return JSONResponse({"ok": False, "reason": b}, 403)
             if st.ku_pub is None or not isinstance(sig, str):
                 return JSONResponse({"ok": False, "reason": "bad_device_sig"}, 403)
             if sig in st.used_device_sigs:                   # constraint 5 / Q6
@@ -422,20 +521,10 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
         return await run_in_threadpool(freeze_cmd, body if isinstance(body, dict) else {})
 
     def freeze_cmd(body: dict):
-        cmd, sig = body.get("cmd"), body.get("sig")
-        if not isinstance(cmd, dict) or cmd.get("op") not in ("freeze", "unfreeze") \
-                or not isinstance(cmd.get("ts"), int) or not isinstance(cmd.get("nonce"), str):
-            return JSONResponse({"ok": False, "reason": "bad_command"}, 400)
         with st.lock:
-            if abs(cmd["ts"] - now()) > 300 or cmd["nonce"] in st.used_cmd_nonces:
-                return JSONResponse({"ok": False, "reason": "stale_or_replayed"}, 403)
-            try:
-                digest = hashlib.sha256(jcs(cmd)).digest()
-            except CanonError:
-                return JSONResponse({"ok": False, "reason": "bad_command"}, 400)
-            if st.ku_pub is None or not verify_ku(st.ku_pub, digest, sig):
-                return JSONResponse({"ok": False, "reason": "bad_device_sig"}, 403)
-            st.used_cmd_nonces.add(cmd["nonce"])
+            cmd, err = verify_user_cmd(body, ("freeze", "unfreeze"))
+            if cmd is None:
+                return err
             if cmd["op"] == "freeze":
                 freeze("user")
             else:
@@ -443,6 +532,10 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
                 log({"t": "unfreeze"})
             return {"ok": True, "frozen": st.frozen}
 
+    from .lifecycle import register as register_lifecycle
+    register_lifecycle(app, SimpleNamespace(
+        st=st, sc=sc, cfg=cfg, log=log, now=now, verify_user_cmd=verify_user_cmd,
+        apply_pending_device=apply_pending_device))
     return app
 
 
@@ -451,7 +544,9 @@ def reject_digest(rid: str) -> bytes:
     return hashlib.sha256(jcs({"decision": "reject", "request_id": rid})).digest()
 
 
-def verify_ku(pub: bytes, digest: bytes, sig_b64: Any) -> bool:
+def verify_ku(pub: bytes, digest: bytes, sig_b64: Any, raw: bool = False) -> bool:
+    """Ed25519 check of a base64 signature (over `digest`; `raw` only documents that the
+    message is a full role-proof transcript rather than a 32-byte digest)."""
     try:
         VerifyKey(pub).verify(digest, base64.b64decode(sig_b64, validate=True))
         return True
@@ -482,5 +577,13 @@ def _replay(st: GuardState, events: list[dict]) -> None:
             st.frozen, st.frozen_reason = True, ev.get("reason")
         elif t == "unfreeze":
             st.frozen, st.frozen_reason = False, None
+        elif t == "device_recovery_pending":
+            st.pending_device = {"pubkey": ev["pubkey"], "activate_at": ev["activate_at"]}
+        elif t == "device_recovery_cancelled":
+            st.pending_device = None
+        elif t == "device_rotated":
+            st.ku_pub, st.pending_device = bytes.fromhex(ev["pubkey"]), None
+        elif t == "revoked":
+            st.revoked, st.revoked_reason = True, ev.get("reason")
     # Reservations open at shutdown stay counted (conservative, R6): G's nonces died with
     # the process so they can never complete, but over-counting only means asking the user.

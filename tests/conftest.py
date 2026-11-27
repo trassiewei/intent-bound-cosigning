@@ -115,6 +115,13 @@ class System:
         if with_intent:
             self.submit_intent(default_envelope(self.clock, **intent_kw))
 
+    def a_post(self, path, **kw):
+        """Call G as A (i.e. with s_A's channel proof): what a compromised A can do."""
+        return self.guard.post(path, auth=self.agent.auth, **kw)
+
+    def a_get(self, path, **kw):
+        return self.guard.get(path, auth=self.agent.auth, **kw)
+
     def submit_intent(self, env):
         return self.guard.post("/v1/intents", json=self.device.sign_envelope(env))
 

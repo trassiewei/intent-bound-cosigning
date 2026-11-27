@@ -7,3 +7,6 @@ human:
   freeze_after_rejects: 3
 clock_skew_seconds: 30
 g_session_ttl_seconds: 60
+lifecycle:
+  ceremony_ttl_seconds: 600
+  device_recovery_delay_seconds: 86400   # time lock before an R-authorised new device activates

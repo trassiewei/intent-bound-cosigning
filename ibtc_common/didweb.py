@@ -48,12 +48,15 @@ def did_document(did: str, y: bytes, status: str = "active") -> dict:
     }
 
 
+def document_status(doc: dict) -> str:
+    return doc.get("ibtc", {}).get("status", "active")
+
+
 def keys_from_document(doc: dict, did: str) -> dict[str, bytes]:
-    """Return {key_id: Y} for active Ed25519 assertion keys in a DID document."""
+    """Return {key_id: Y} for the Ed25519 assertion keys in a DID document (any status;
+    callers check `document_status`)."""
     if doc.get("id") != did:
         raise ValueError("DID document id mismatch")
-    if doc.get("ibtc", {}).get("status", "active") != "active":
-        return {}
     assertion = set(doc.get("assertionMethod", []))
     out = {}
     for vm in doc.get("verificationMethod", []):

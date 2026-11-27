@@ -207,6 +207,18 @@ fn keygen(min: u16, max: u16, out: &Path, force: bool) -> Result<(), String> {
 
 // ---------------------------------------------------------------- core
 
+/// KeyPackage whose verifying share is derived from its signing share (V_i = s_i·B).
+fn rebuild(kp: &frost::keys::KeyPackage) -> frost::keys::KeyPackage {
+    let vs: frost::keys::VerifyingShare = (*kp.signing_share()).into();
+    frost::keys::KeyPackage::new(
+        *kp.identifier(),
+        *kp.signing_share(),
+        vs,
+        *kp.verifying_key(),
+        *kp.min_signers(),
+    )
+}
+
 struct Session {
     nonces: frost::round1::SigningNonces,
     commitments: frost::round1::SigningCommitments,
@@ -468,8 +480,11 @@ impl Core {
         if new_pkg.verifying_key() != self.pubkeys.verifying_key() {
             return Err(ApiError::forbidden("group_key_changed"));
         }
-        let new_kp = frost::keys::refresh::refresh_share(zero, self.key()?)
+        let refreshed = frost::keys::refresh::refresh_share(zero, self.key()?)
             .map_err(|_| ApiError::forbidden("refresh_failed"))?;
+        // frost-core 3.0.0's refresh_share updates the signing share but leaves the
+        // KeyPackage's verifying_share at its pre-refresh value; recompute it.
+        let new_kp = rebuild(&refreshed);
         if new_kp.verifying_key() != self.pubkeys.verifying_key()
             || new_pkg.verifying_shares().get(new_kp.identifier()) != Some(new_kp.verifying_share())
         {
@@ -516,8 +531,10 @@ impl Core {
         }
         let sigmas: Vec<frost::keys::repairable::Sigma> = from_value(field(&req, "sigmas"), "bad_sigmas")?;
         let id = ident(self.role.name())?;
-        let kp = frost::keys::repairable::repair_share_part3(&sigmas, id, &self.pubkeys)
-            .map_err(|_| ApiError::forbidden("repair_failed"))?;
+        let kp = rebuild(
+            &frost::keys::repairable::repair_share_part3(&sigmas, id, &self.pubkeys)
+                .map_err(|_| ApiError::forbidden("repair_failed"))?,
+        );
         // The repaired share must match the public verifying share on record.
         if self.pubkeys.verifying_shares().get(&id) != Some(kp.verifying_share()) {
             return Err(ApiError::forbidden("repair_inconsistent"));
@@ -686,6 +703,10 @@ mod tests {
             .zip(&kps)
             .map(|(z, kp)| frost::keys::refresh::refresh_share(z, kp).unwrap())
             .collect();
+        // Library quirk: refresh_share leaves verifying_share stale; rebuild() fixes it.
+        assert_ne!(new[0].verifying_share(), pk2.verifying_shares().get(new[0].identifier()).unwrap());
+        let fixed = rebuild(&new[0]);
+        assert_eq!(fixed.verifying_share(), pk2.verifying_shares().get(new[0].identifier()).unwrap());
         let sig = sign(&[&new[0], &new[1]], &pk2, b"m").unwrap();
         pk.verifying_key().verify(b"m", &sig).unwrap(); // verifiers see the same Y
         // An old (stolen) A share combined with the new G share does not work.

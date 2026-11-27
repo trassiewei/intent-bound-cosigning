@@ -118,7 +118,7 @@ def test_guard_rejects_bad_envelope_fields(system):
                 {**m, "iat": m["iat"] - 120, "exp": m["exp"] - 120},  # stale iat
                 {**m, "exp": m["iat"] + 3600},                   # TTL too long
                 {**m, "v": 2}]:
-        r = system.guard.post("/v1/sign-requests", json={"m": bad, "commitments": {}})
+        r = system.a_post("/v1/sign-requests", json={"m": bad, "commitments": {}})
         assert r.status_code == 403 and r.json()["reason"] == "schema_unknown"
 
 
@@ -172,7 +172,7 @@ def test_audit_rollback_freezes(sidecars, tmp_path):
     from ibtc_common.sidecar import SidecarClient
     sc = SidecarClient(sidecars[1].url)
     audit, counter = tmp_path / "audit.jsonl", tmp_path / "counter"
-    cfg = GuardConfig(audit_path=audit, counter_path=counter)
+    cfg = GuardConfig(audit_path=audit, counter_path=counter, require_agent_auth=False)
     g = create_app(cfg, sidecar=sc)
     for i in range(3):
         g.state.audit.append({"t": "deny", "msg_h": str(i), "reason": "x"}, 1)

@@ -13,6 +13,7 @@ import httpx
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
+from ibtc_common.chanauth import ShareAuth
 from ibtc_common.jcs import CanonError
 from ibtc_common.messages import attach_sig, build_message, key_id, signing_bytes
 from ibtc_common.sidecar import SidecarClient, SidecarError
@@ -34,6 +35,8 @@ class AgentSigner:
         self.sc = sidecar or SidecarClient(cfg.sidecar_url)
         self.guard = guard or httpx.Client(base_url=cfg.guard_url, timeout=10.0)
         self.kid = key_id(self.sc.pubkey())
+        # A authenticates to G with its FROST share (no separate channel credential).
+        self.auth = ShareAuth("A", self.sc, cfg.clock)
         self.pending: dict[str, dict] = {}   # request_id -> m awaiting human approval
 
     def request_action(self, action: Any, verifier_id: str, tier: str | None = None) -> dict:
@@ -44,7 +47,7 @@ class AgentSigner:
             return {"status": "denied", "reason": "schema_unknown", "detail": str(e)}
         # A's round-1 nonce is generated only after G approves, so denied or pending
         # requests never leave live nonces behind (and cannot exhaust A's sidecar).
-        r = self.guard.post("/v1/sign-requests", json={"m": m})
+        r = self.guard.post("/v1/sign-requests", json={"m": m}, auth=self.auth)
         body = r.json()
         if r.status_code == 202:
             self.pending[body["request_id"]] = m
@@ -60,7 +63,7 @@ class AgentSigner:
         m = self.pending.get(request_id)
         if m is None:
             return {"status": "denied", "reason": "unknown_request"}
-        r = self.guard.get(f"/v1/sign-requests/{request_id}")
+        r = self.guard.get(f"/v1/sign-requests/{request_id}", auth=self.auth)
         body = r.json()
         if r.status_code != 200 or body.get("status") != "approved":
             status = body.get("status", "denied")
@@ -78,7 +81,8 @@ class AgentSigner:
             pkg = self.sc.signing_package({"A": comm_a, "G": comm_g}, msg)
         except SidecarError as e:
             return {"status": "denied", "reason": e.code}
-        r = self.guard.post(f"/v1/sign-requests/{rid}/round2", json={"signing_package": pkg})
+        r = self.guard.post(f"/v1/sign-requests/{rid}/round2", json={"signing_package": pkg},
+                            auth=self.auth)
         if r.status_code != 200:
             return {"status": "denied", "reason": r.json().get("reason", f"http_{r.status_code}")}
         share_g = r.json()["signature_share"]

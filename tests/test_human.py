@@ -64,13 +64,13 @@ def test_tier_forged_rejected(system):
     # A claims tier=human and tries to finish without the user's device signature.
     m = build_message(payment(), AIR, s.agent.kid, iat=int(s.clock()), tier="human")
     _, comm_a = s.a_sidecar.round1()
-    r = s.guard.post("/v1/sign-requests", json={"m": m, "commitments": comm_a})
+    r = s.a_post("/v1/sign-requests", json={"m": m, "commitments": comm_a})
     assert r.status_code == 202
     rid = r.json()["request_id"]
-    r = s.guard.post(f"/v1/sign-requests/{rid}/round2", json={"signing_package": {}})
+    r = s.a_post(f"/v1/sign-requests/{rid}/round2", json={"signing_package": {}})
     assert r.status_code == 403 and r.json()["reason"] == "tier_forged"
     # An in-envelope action labelled human is never silently auto-approved either.
-    assert s.guard.get(f"/v1/sign-requests/{rid}").json()["status"] == "pending_human"
+    assert s.a_get(f"/v1/sign-requests/{rid}").json()["status"] == "pending_human"
     # A forged "approval" signed with a key other than K_U is refused.
     fake = UserDevice.generate()
     r = s.guard.post(f"/approve/{rid}/sign", json={"decision": "approve", "sig": fake.approve(m)})
@@ -91,7 +91,7 @@ def test_device_sig_replay_rejected(system):
                         json={"decision": "approve", "sig": sig}).status_code == 200
     # Compromised A re-submits the identical m as a new request and replays the approval.
     _, comm = s.a_sidecar.round1()
-    rid2 = s.guard.post("/v1/sign-requests", json={"m": m1, "commitments": comm}).json()[
+    rid2 = s.a_post("/v1/sign-requests", json={"m": m1, "commitments": comm}).json()[
         "request_id"]
     r = s.guard.post(f"/approve/{rid2}/sign", json={"decision": "approve", "sig": sig})
     assert r.status_code == 403 and r.json()["reason"] == "device_sig_replay"

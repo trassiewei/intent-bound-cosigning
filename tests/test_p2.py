@@ -30,17 +30,17 @@ def test_guard_message_mismatch(system):
     """Compromised A gets G to approve m, then asks G to sign a different message."""
     m = build_message(payment(10000), AIR, system.agent.kid, iat=int(system.clock()))
     _sid_a, comm_a = system.a_sidecar.round1()
-    r = system.guard.post("/v1/sign-requests", json={"m": m, "commitments": comm_a})
+    r = system.a_post("/v1/sign-requests", json={"m": m, "commitments": comm_a})
     assert r.status_code == 200
     rid, comm_g = r.json()["request_id"], r.json()["commitments"]
     evil = build_message(payment(10000, payee="did:web:evil.example", name="Example Air"),
                          "did:web:evil.example", system.agent.kid, iat=int(system.clock()))
     pkg = system.a_sidecar.signing_package({"A": comm_a, "G": comm_g}, signing_bytes(evil))
-    r = system.guard.post(f"/v1/sign-requests/{rid}/round2", json={"signing_package": pkg})
+    r = system.a_post(f"/v1/sign-requests/{rid}/round2", json={"signing_package": pkg})
     assert r.status_code == 403 and r.json()["reason"] == "message_mismatch"
     # The G session is burnt: retrying with the honest package fails too.
     pkg_ok = system.a_sidecar.signing_package({"A": comm_a, "G": comm_g}, signing_bytes(m))
-    r = system.guard.post(f"/v1/sign-requests/{rid}/round2", json={"signing_package": pkg_ok})
+    r = system.a_post(f"/v1/sign-requests/{rid}/round2", json={"signing_package": pkg_ok})
     assert r.status_code == 403
     # Budget reservation was rolled back: a fresh honest request still fits.
     assert system.agent.request_action(payment(48900), AIR)["status"] == "signed"
@@ -91,12 +91,12 @@ def test_jcs_rejects_float_and_dup_keys(system):
     # G refuses a float amount (sent as raw JSON so the float survives transport).
     m = build_message(payment(), AIR, system.agent.kid, iat=int(system.clock()))
     raw = jcs(m).decode().replace('"value":48900', '"value":489.0')
-    r = system.guard.post("/v1/sign-requests", content='{"m":' + raw + ',"commitments":{}}',
+    r = system.a_post("/v1/sign-requests", content='{"m":' + raw + ',"commitments":{}}',
                           headers={"content-type": "application/json"})
     assert r.status_code == 403 and r.json()["reason"] == "schema_unknown"
     # G refuses duplicate keys even though a lenient parser would accept "last wins".
     raw = jcs(m).decode().replace('"value":48900', '"value":48900,"value":4890000')
-    r = system.guard.post("/v1/sign-requests", content='{"m":' + raw + ',"commitments":{}}',
+    r = system.a_post("/v1/sign-requests", content='{"m":' + raw + ',"commitments":{}}',
                           headers={"content-type": "application/json"})
     assert r.status_code == 403 and r.json()["reason"] == "schema_unknown"
     # V rejects a float in an otherwise well-formed signed message.
