@@ -149,11 +149,11 @@ class PolicyEngine:
         if not self.rate.hit(m["verifier_id"], now):
             return Decision(DENY, RATE_LIMITED)
 
-        d = self._auto(m, intents, now)
         tier = m.get("tier")
         if tier == "human":
-            # Never auto-approved; requires a K_U signature over this exact m.
+            # Never auto-approved (and no budget reserved): needs K_U's signature over m.
             return Decision(HUMAN, "tier_human")
+        d = self._auto(m, intents, now)
         if d.kind == AUTO:
             return d
         if tier == "auto":

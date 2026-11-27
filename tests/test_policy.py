@@ -5,7 +5,7 @@ import pytest
 from nacl.signing import SigningKey
 
 from ibtc_common.messages import attach_sig, build_message, key_id, signing_bytes
-from tests.conftest import AIR, EVIL, HOTEL, System, default_envelope, payment
+from tests.conftest import AIR, EVIL, HOTEL, LENIENT, System, default_envelope, payment
 
 
 def booking(value=20000, merchant=HOTEL, name="Example Hotel"):
@@ -61,7 +61,7 @@ def test_cumulative_budget_salami(sidecars):
 
 def test_budget_reservation_is_atomic(sidecars):
     """Concurrent slices cannot overshoot the cap (pre-deduction under one lock)."""
-    s = System(sidecars, max_total=60000, max_count=10)
+    s = System(sidecars, policy=LENIENT, max_total=60000, max_count=10)
     with cf.ThreadPoolExecutor(8) as ex:
         outs = list(ex.map(lambda i: s.agent.request_action(payment(10000, ref=f"p-{i}"), AIR),
                            range(10)))

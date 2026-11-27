@@ -131,7 +131,7 @@ def default_envelope(clock, intent_id="int-01", max_total=60000, max_count=1):
 class System:
     """G, A and V wired together in-process; sidecars are real processes."""
 
-    def __init__(self, sidecars, with_intent=True, **intent_kw):
+    def __init__(self, sidecars, with_intent=True, policy=None, **intent_kw):
         from fastapi.testclient import TestClient
 
         from agent_signer.app import AgentConfig, AgentSigner
@@ -146,7 +146,11 @@ class System:
         self.device = UserDevice.generate()
         self.g_sidecar = SidecarClient(g_proc.url)
         self.a_sidecar = SidecarClient(a_proc.url)
-        self.guard_app = create_app(GuardConfig(clock=self.clock), sidecar=self.g_sidecar)
+        cfg = GuardConfig(clock=self.clock)
+        for section, values in (policy or {}).items():
+            cfg.policy[section] = {**cfg.policy.get(section, {}), **values}
+        self.cfg = cfg
+        self.guard_app = create_app(cfg, sidecar=self.g_sidecar)
         self.guard = TestClient(self.guard_app)
         assert self.guard.post("/v1/device",
                                json={"pubkey_hex": self.device.pubkey.hex()}).status_code == 200
@@ -164,6 +168,9 @@ class System:
         return self.guard.post("/v1/intents", json=self.device.sign_envelope(env))
 
 
+LENIENT = {"human": {"max_pending": 1000}}
+
+
 @pytest.fixture
 def system(sidecars):
-    return System(sidecars)
+    return System(sidecars, policy=LENIENT)

@@ -8,6 +8,7 @@ Security constraints enforced here (SPEC 「实现者须知」):
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import secrets
 import threading
@@ -20,13 +21,16 @@ from typing import Any
 import yaml
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
+from nacl.exceptions import BadSignatureError
+from nacl.signing import VerifyKey
 
 from ibtc_common.didweb import did_document
 from ibtc_common.jcs import CanonError, jcs, parse
-from ibtc_common.messages import key_id
+from ibtc_common.messages import approval_digest, key_id
 from ibtc_common.sidecar import SidecarClient, SidecarError
 
+from . import render
 from .audit import AuditError, AuditLog
 from .policy import (
     AUTO,
@@ -34,10 +38,12 @@ from .policy import (
     FROZEN,
     HUMAN,
     MESSAGE_MISMATCH,
+    RATE_LIMITED,
     TIER_FORGED,
     Intent,
     IntentError,
     PolicyEngine,
+    envelope_digest,
     parse_intent,
 )
 
@@ -97,6 +103,9 @@ class GuardState:
         self.used_device_sigs: set[str] = set()
         self.frozen = False
         self.frozen_reason: str | None = None
+        self.consecutive_rejects = 0
+        self.used_cmd_nonces: set[str] = set()
+        self.drafts: dict[str, dict] = {}
 
 
 def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = None) -> FastAPI:
@@ -141,8 +150,14 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
             r = st.requests[rid]
             if r.status == "approved" and r.round1_at and t - r.round1_at > ttl:
                 release(r, "expired", "expired")
+            elif r.status == "pending_human" and t > r.m["exp"]:
+                r.status, r.reason = "expired", "expired"
             elif r.status in ("signed", "denied", "expired") and t - r.created > 3600:
                 del st.requests[rid]
+
+    def freeze(reason: str) -> None:
+        st.frozen, st.frozen_reason = True, reason
+        log({"t": "freeze", "reason": reason})
 
     def g_round1(r: SignRequest) -> None:
         r.sid_g, r.commitments_g = sc.round1()
@@ -232,6 +247,10 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
                     return JSONResponse({"status": "denied", "reason": "sidecar_error"}, 503)
                 return {"status": "approved", "request_id": rid, "commitments": r.commitments_g}
             assert d.kind == HUMAN
+            pending = sum(1 for x in st.requests.values() if x.status == "pending_human")
+            if pending >= cfg.policy["human"]["max_pending"]:   # Q3: approval bombing
+                log({"t": "deny", "msg_h": msg_h, "reason": RATE_LIMITED})
+                return JSONResponse({"status": "denied", "reason": RATE_LIMITED}, 403)
             r.status = "pending_human"
             r.tier_human = m.get("tier") == "human"
             st.requests[rid] = r
@@ -287,7 +306,152 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
             log({"t": "signed", "rid": rid, "msg_h": hashlib.sha256(r.msg).hexdigest()})
             return {"signature_share": share}
 
+    # ------------------------------------------------------------ P1: intent drafts
+
+    @app.post("/v1/intent-drafts")
+    async def create_draft_http(request: Request):
+        env = await strict_json(request)
+        if not isinstance(env, dict) or "user_sig" in env:
+            return JSONResponse({"reason": "bad_envelope"}, status_code=403)
+        did_ = secrets.token_urlsafe(12)
+        with st.lock:
+            st.drafts[did_] = env
+        return {"draft_id": did_, "review_url": f"{cfg.public_base_url}/intents/review/{did_}"}
+
+    @app.get("/v1/intent-drafts/{draft_id}")
+    def get_draft(draft_id: str):
+        env = st.drafts.get(draft_id)
+        if env is None:
+            raise HTTPException(404, "unknown_draft")
+        return {"envelope": env, "digest_hex": envelope_digest(env).hex()}
+
+    @app.get("/intents/review/{draft_id}", response_class=HTMLResponse)
+    def review_draft(draft_id: str):
+        env = st.drafts.get(draft_id)
+        if env is None:
+            raise HTTPException(404, "unknown_draft")
+        try:
+            page = render.intent_page(draft_id, env, envelope_digest(env).hex())
+        except (KeyError, TypeError, CanonError) as e:
+            raise HTTPException(400, "bad_envelope") from e
+        return HTMLResponse(page, headers={"Content-Security-Policy": render.CSP})
+
+    # ------------------------------------------------------------ P3: human approval
+
+    def approval_view(rid: str) -> tuple[SignRequest, dict]:
+        r = st.requests.get(rid)
+        if r is None:
+            raise HTTPException(404, "unknown_request")
+        return r, render.fields(r.m, cfg.payees)
+
+    @app.get("/approve/{rid}", response_class=HTMLResponse)
+    def approve_page(rid: str):
+        with st.lock:
+            expire_stale()
+            r, f = approval_view(rid)
+            page = render.approval_page(rid, r.m, f, approval_digest(r.m).hex(), r.reason,
+                                        r.status)
+        return HTMLResponse(page, headers={"Content-Security-Policy": render.CSP,
+                                           "X-Frame-Options": "DENY"})
+
+    @app.get("/v1/approvals/{rid}")
+    def approval_json(rid: str):
+        """Machine-readable twin of the approval page, fetched by the user device."""
+        with st.lock:
+            expire_stale()
+            r, f = approval_view(rid)
+            return {"request_id": rid, "status": r.status, "reason": r.reason, "m": r.m,
+                    "fields": f, "digest_hex": approval_digest(r.m).hex()}
+
+    @app.post("/approve/{rid}/sign")
+    async def approve_sign_http(rid: str, request: Request):
+        body = await strict_json(request)
+        return await run_in_threadpool(approve_sign, rid, body if isinstance(body, dict) else {})
+
+    def approve_sign(rid: str, body: dict):
+        decision, sig = body.get("decision"), body.get("sig")
+        with st.lock:
+            expire_stale()
+            r = st.requests.get(rid)
+            if r is None:
+                raise HTTPException(404, "unknown_request")
+            if st.frozen:
+                return JSONResponse({"ok": False, "reason": FROZEN}, 403)
+            if st.ku_pub is None or not isinstance(sig, str):
+                return JSONResponse({"ok": False, "reason": "bad_device_sig"}, 403)
+            if sig in st.used_device_sigs:                   # constraint 5 / Q6
+                log({"t": "alert", "rid": rid, "reason": "device_sig_replay"})
+                return JSONResponse({"ok": False, "reason": "device_sig_replay"}, 403)
+            if r.status != "pending_human":
+                return JSONResponse({"ok": False, "reason": f"not_pending:{r.status}"}, 409)
+            if decision == "approve":
+                digest = approval_digest(r.m)
+            elif decision == "reject":
+                digest = reject_digest(rid)
+            else:
+                return JSONResponse({"ok": False, "reason": "bad_decision"}, 400)
+            if not verify_ku(st.ku_pub, digest, sig):
+                return JSONResponse({"ok": False, "reason": "bad_device_sig"}, 403)
+            st.used_device_sigs.add(sig)
+            if decision == "approve":
+                r.status, r.reason = "approved", "human_approved"
+                st.consecutive_rejects = 0
+                log({"t": "human_approved", "rid": rid,
+                     "msg_h": hashlib.sha256(r.msg).hexdigest()})
+                return {"ok": True, "status": "approved"}
+            r.status, r.reason = "denied", "user_rejected"
+            st.consecutive_rejects += 1
+            log({"t": "human_rejected", "rid": rid})
+            if st.consecutive_rejects >= cfg.policy["human"]["freeze_after_rejects"]:
+                freeze("approval_bombing")
+                for x in st.requests.values():
+                    if x.status == "pending_human":
+                        x.status, x.reason = "denied", FROZEN
+            return {"ok": True, "status": "denied", "frozen": st.frozen}
+
+    # ------------------------------------------------------------ P6: freeze
+
+    @app.post("/v1/freeze")
+    async def freeze_http(request: Request):
+        body = await strict_json(request)
+        return await run_in_threadpool(freeze_cmd, body if isinstance(body, dict) else {})
+
+    def freeze_cmd(body: dict):
+        cmd, sig = body.get("cmd"), body.get("sig")
+        if not isinstance(cmd, dict) or cmd.get("op") not in ("freeze", "unfreeze") \
+                or not isinstance(cmd.get("ts"), int) or not isinstance(cmd.get("nonce"), str):
+            return JSONResponse({"ok": False, "reason": "bad_command"}, 400)
+        with st.lock:
+            if abs(cmd["ts"] - now()) > 300 or cmd["nonce"] in st.used_cmd_nonces:
+                return JSONResponse({"ok": False, "reason": "stale_or_replayed"}, 403)
+            try:
+                digest = hashlib.sha256(jcs(cmd)).digest()
+            except CanonError:
+                return JSONResponse({"ok": False, "reason": "bad_command"}, 400)
+            if st.ku_pub is None or not verify_ku(st.ku_pub, digest, sig):
+                return JSONResponse({"ok": False, "reason": "bad_device_sig"}, 403)
+            st.used_cmd_nonces.add(cmd["nonce"])
+            if cmd["op"] == "freeze":
+                freeze("user")
+            else:
+                st.frozen, st.frozen_reason, st.consecutive_rejects = False, None, 0
+                log({"t": "unfreeze"})
+            return {"ok": True, "frozen": st.frozen}
+
     return app
+
+
+def reject_digest(rid: str) -> bytes:
+    """What the device signs to reject a pending request."""
+    return hashlib.sha256(jcs({"decision": "reject", "request_id": rid})).digest()
+
+
+def verify_ku(pub: bytes, digest: bytes, sig_b64: Any) -> bool:
+    try:
+        VerifyKey(pub).verify(digest, base64.b64decode(sig_b64, validate=True))
+        return True
+    except (BadSignatureError, ValueError, TypeError):
+        return False
 
 
 def _replay(st: GuardState, events: list[dict]) -> None:
@@ -311,5 +475,7 @@ def _replay(st: GuardState, events: list[dict]) -> None:
             open_res.pop(ev["rid"], None)
         elif t == "freeze":
             st.frozen, st.frozen_reason = True, ev.get("reason")
+        elif t == "unfreeze":
+            st.frozen, st.frozen_reason = False, None
     # Reservations open at shutdown stay counted (conservative, R6): G's nonces died with
     # the process so they can never complete, but over-counting only means asking the user.
