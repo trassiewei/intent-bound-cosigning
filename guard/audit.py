@@ -7,6 +7,10 @@ load, a broken chain or a counter ahead of the chain (i.e. state was rolled back
 an older copy) raises, and G starts frozen.
 
 P3 (minimal retention): events carry hashes of signed messages, never their plaintext.
+
+Transparency: the entry hashes are also the leaves of an RFC 6962-style Merkle tree.
+Only the root (a "checkpoint") is published, so anyone can hold G to its history while
+learning nothing; an inclusion proof for one entry reveals only O(log n) hashes.
 """
 from __future__ import annotations
 
@@ -17,6 +21,7 @@ import threading
 from pathlib import Path
 
 from ibtc_common.jcs import jcs, parse
+from ibtc_common.merkle import _leaf, entry_hash, merkle_path, merkle_root, verify_inclusion  # noqa: F401
 
 GENESIS = "0" * 64
 
@@ -89,3 +94,18 @@ class AuditLog:
             self.entries.append(rec)
             self.head = rec["h"]
             return rec
+
+    # ------------------------------------------------------------- transparency
+
+    def checkpoint(self) -> dict:
+        leaves = [_leaf(e["h"]) for e in self.entries]
+        return {"size": len(leaves), "root": merkle_root(leaves).hex()}
+
+    def inclusion(self, index: int, size: int | None = None) -> dict:
+        size = len(self.entries) if size is None else size
+        leaves = [_leaf(e["h"]) for e in self.entries[:size]]
+        return {"index": index, "size": size, "path": merkle_path(leaves, index),
+                "root": merkle_root(leaves).hex()}
+
+    def find(self, pred) -> list[int]:
+        return [i for i, e in enumerate(self.entries) if pred(e["event"])]

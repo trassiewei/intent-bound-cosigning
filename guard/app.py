@@ -231,7 +231,44 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
 
     @app.get("/.well-known/did.json")
     def did_json():
-        return did_document(cfg.did, y, status="revoked" if st.revoked else "active")
+        doc = did_document(cfg.did, y, status="revoked" if st.revoked else "active")
+        doc["ibtc"]["checkpoint"] = audit.checkpoint()   # Merkle root only: reveals nothing
+        return doc
+
+    # ------------------------------------------------------------ transparency
+
+    @app.get("/v1/transparency/checkpoint")
+    def checkpoint():
+        return audit.checkpoint()
+
+    @app.get("/v1/receipts/{msg_h}")
+    def receipt(msg_h: str):
+        """Proof that the user's guard logged co-signing this message. Public: it reveals
+        only msg_h (which the asker already knows) and a request id."""
+        with st.lock:
+            idx = audit.find(lambda e: e.get("t") == "signed" and e.get("msg_h") == msg_h)
+            if not idx:
+                raise HTTPException(404, "no_receipt")
+            return {"entry": audit.entries[idx[-1]], "inclusion": audit.inclusion(idx[-1])}
+
+    @app.post("/v1/disputes")
+    async def dispute_http(request: Request):
+        body = await strict_json(request)
+        return await run_in_threadpool(dispute, body if isinstance(body, dict) else {})
+
+    def dispute(body: dict):
+        """Selective disclosure for an arbiter, authorised by the user's device: the
+        records for ONE signature (and its intent), each with an inclusion proof."""
+        with st.lock:
+            cmd, e = verify_user_cmd(body, ("dispute",))
+            if cmd is None:
+                return e
+            from .transparency import dispute_bundle
+            if dispute_bundle(audit, cmd.get("msg_h", "")) is None:
+                return JSONResponse({"ok": False, "reason": "no_such_signature"}, 404)
+            # Log the disclosure first, so the bundle's checkpoint is the one now published.
+            log({"t": "disclosed", "msg_h": cmd["msg_h"]})
+            return {"ok": True, "bundle": dispute_bundle(audit, cmd["msg_h"])}
 
     @app.get("/v1/status")
     def status():
@@ -272,8 +309,10 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
             if it.intent_id in st.intents:
                 return JSONResponse({"reason": "duplicate_intent"}, status_code=403)
             st.intents[it.intent_id] = it
+            # The user's own signature goes into the log, so an arbiter can later verify
+            # the envelope came from K_U without trusting G.
             log({"t": "intent", "intent_id": it.intent_id, "allowed": it.allowed,
-                 "window": {"nbf": it.nbf, "exp": it.exp}})
+                 "window": {"nbf": it.nbf, "exp": it.exp}, "user_sig": env["user_sig"]})
         return {"intent_id": it.intent_id}
 
     # ------------------------------------------------------------ signing
@@ -501,7 +540,7 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
                 r.status, r.reason = "approved", "human_approved"
                 st.consecutive_rejects = 0
                 log({"t": "human_approved", "rid": rid,
-                     "msg_h": hashlib.sha256(r.msg).hexdigest()})
+                     "msg_h": hashlib.sha256(r.msg).hexdigest(), "device_sig": sig})
                 return {"ok": True, "status": "approved"}
             r.status, r.reason = "denied", "user_rejected"
             st.consecutive_rejects += 1

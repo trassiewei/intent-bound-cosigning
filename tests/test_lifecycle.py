@@ -49,6 +49,11 @@ def fresh(tmp_path):
         p.stop()
 
 
+def identity_part(doc):
+    """Everything in the DID document that names the identity (not the log checkpoint)."""
+    return {**doc, "ibtc": {k: v for k, v in doc["ibtc"].items() if k != "checkpoint"}}
+
+
 def sign(s, ref="o"):
     out = s.agent.request_action(payment(100, ref=ref), AIR)
     return out
@@ -87,7 +92,7 @@ def test_refresh_keeps_identity_and_verifiers_untouched(fresh):
     s = fresh
     v = s.verifiers[AIR]
     assert v.verify(sign(s, "pre")["signed_message"], AIR).ok
-    calls, did_doc = s.resolver.calls, s.guard.get("/.well-known/did.json").json()
+    calls, did_doc = s.resolver.calls, identity_part(s.guard.get("/.well-known/did.json").json())
     old_a = (s.keys / "agent/key_package.json").read_bytes()
     old_r = (s.keys / "offline/key_package_R.json").read_bytes()
 
@@ -95,7 +100,7 @@ def test_refresh_keeps_identity_and_verifiers_untouched(fresh):
     assert out["ok"]
 
     # Same identity, same DID document, verifier untouched (no re-fetch, no re-registration)
-    assert s.guard.get("/.well-known/did.json").json() == did_doc
+    assert identity_part(s.guard.get("/.well-known/did.json").json()) == did_doc
     assert v.verify(sign(s, "post")["signed_message"], AIR).ok
     assert s.resolver.calls == calls
     # Every share changed on disk (R offline too)
