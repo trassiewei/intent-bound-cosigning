@@ -1,13 +1,25 @@
 # IBTC — Intent-Bound Threshold Co-Signing for NLIP Agents
 
-A prompt-injected agent still cannot sign an action its user did not intend. The agent's
-Ed25519 signing key is split with FROST (2-of-3): one share sits with the agent platform
-(**A**), one with a policy guard in a separate trust domain (**G**), one offline for
-recovery (**R**). G co-signs only when the action falls inside an intent envelope the user
-signed on their own device, or when the user's device signs that exact action. Verifiers
-see a plain Ed25519 signature and need no changes.
+**An agent identity whose whole lifecycle is enforced at the signer.** The agent's Ed25519
+identity key Y is split with FROST (2-of-3): one share with the agent platform (**A**), one
+with a policy guard in the user's trust domain (**G**), one offline for recovery (**R**).
+Verifiers see a plain Ed25519 signature under Y, published in a did:web document the user
+controls, and need no changes.
 
-NDSS SafeOSE '27 Hackathon · Track 2 (agent identity & authentication), Track 6.
+- **Signer-side lifecycle.** Freezing or revoking takes effect for the very next signature
+  (G stops co-signing) — no status lists, no verifier cooperation. A leaked agent share is
+  made useless by moving custody to a fresh A instance (share repair + proactive refresh)
+  while Y, the DID document and every verifier stay untouched. A lost user device is
+  replaced on R's authority behind a cancellable time lock.
+- **Privacy by default, accountability on dispute.** Counterparties never see the user's
+  intent. G's log is a Merkle tree whose root is published; verifiers may demand a receipt
+  that the user's guard logged a signature; in a dispute the user discloses one
+  transaction's records to an arbiter, who decides without trusting G.
+- **Intent-bound co-signing.** G co-signs only actions inside an envelope the user signed
+  on their own device, or actions the device approved byte-for-byte — so a prompt-injected
+  agent cannot sign what the user did not intend.
+
+NDSS SafeOSE '27 Hackathon · Focus area 2: agent identity and authentication.
 
 ## Reproduce
 
@@ -16,17 +28,22 @@ Requirements: Linux/macOS, Rust stable (`rustup`), [`uv`](https://docs.astral.sh
 ```bash
 uv sync                 # Python deps (.venv)
 make keys               # FROST 2-of-3 shares (A, G, R) + group key Y, user-device key K_U
-make test               # Rust + Python tests (49)
+make test               # Rust + Python tests (66)
 make up                 # start every trust domain as a local process (ports below)
-make demo               # scripted NLIP scenario: auto / human / injection / replay (< 1 s)
-make eval               # 9 attacks x 100 trials x 4 schemes, probing, latency -> results/
+make demo               # NLIP scenario incl. agent compromise -> rotation, freeze, dispute (~1 s)
+make eval               # attacks, revocation exposure, recovery, accountability, latency
 make down
 ```
 
-`make eval` takes about 90 s and writes `results/attacks.csv`, `probing.csv`,
-`latency.csv`, `latency_summary.csv`, `size.csv`, `fig_attacks.{png,pdf}` and
-`fig_latency.{png,pdf}`. It uses its own fresh keys and ports and does not need `make up`.
-The committed `results/` are from seed 2026.
+`make eval` takes about 2 minutes and writes to `results/`: `revocation.csv` and
+`fig_revocation` (forged signatures accepted after revocation), `recovery.csv` (rotation
+ceremonies), `accountability.csv` (receipts, disputes, out-of-log signatures),
+`attacks.csv` and `fig_attacks` (9 attacks x 100 trials x B1/B3/B4/Ours), `probing.csv`,
+`latency*.csv`, `size.csv` and `fig_latency`. It uses its own fresh keys and ports and does
+not need `make up`. The committed `results/` are from seed 2026.
+
+Note: `make demo` rotates the agent's share (scene 5), so files under `keys/` change; that
+is the point — the identity Y does not.
 
 | Service | Port | Trust domain | Holds |
 |---|---|---|---|
@@ -46,7 +63,9 @@ make up
 # The user's device approves a pending action (shown by G, not by the agent):
 .venv/bin/python -m user_device.cli approve http://localhost:8100/approve/<id>
 .venv/bin/python -m user_device.cli freeze        # instant kill switch; `unfreeze` to undo
-open http://localhost:8100/.well-known/did.json   # where verifiers get Y (never the agent card)
+.venv/bin/python -m recovery.ceremony refresh      # proactive share rotation, Y unchanged
+.venv/bin/python -m recovery.ceremony revoke --reason "..."   # retire the identity (final)
+open http://localhost:8100/.well-known/did.json   # Y, status and the log checkpoint
 ```
 
 ## Layout
@@ -54,7 +73,9 @@ open http://localhost:8100/.well-known/did.json   # where verifiers get Y (never
 ```
 sidecar/        Rust: frost-ed25519 3.0 + axum, 127.0.0.1 only, nonces in memory only
 ibtc_common/    strict JSON + JCS, action schemas, message format, did:web, NLIP carriage
-guard/          G: deterministic policy engine, approval page, audit hash chain, did:web
+guard/          G: policy engine, approval page, lifecycle ceremonies, Merkle audit log, did:web
+recovery/       the user's recovery tool: courier for refresh / rotate-agent / device recovery
+arbiter/        dispute judge: verifies a disclosed bundle without trusting G
 agent_signer/   A: request_action (the LLM's only tool), FROST coordination
 user_device/    K_U: signs intent envelopes, approvals, freeze commands
 verifier/       V library: PyNaCl verify + replay cache + did:web key pinning
@@ -69,7 +90,9 @@ implementation made decisions the spec left open.
 
 ## Simulated parts (stated in the report)
 
-- Trust domains are local processes on different ports; A↔G is plain loopback HTTP (no mTLS).
+- Trust domains are local processes on different ports. A authenticates to G with its share
+  (share-bound proofs), but the transport is plain loopback HTTP (no TLS), and ceremony
+  material carried by the recovery tool is not encrypted to its recipient.
 - K_U is a software Ed25519 key; deployment would hold it in a passkey / secure element.
 - `did:web:localhost%3A8100` resolves over http; production did:web is https-only.
 - The audit chain's monotonic counter is a file on the same disk (stand-in for a TPM counter).

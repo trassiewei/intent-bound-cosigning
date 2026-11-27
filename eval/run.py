@@ -3,15 +3,17 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import statistics
+import tempfile
 import time
 from pathlib import Path
 
 from baselines.keyholder import B1, B3, B4
 from baselines.ours import Ours
 
-from . import attacks, latency, plots, probing
-from .procs import ROOT
+from . import attacks, latency, lifecycle, plots, probing
+from .procs import ROOT, keygen
 from .stack import sidecars
 
 RESULTS = ROOT / "results"
@@ -60,6 +62,17 @@ def main() -> None:
                   f"median quotes {statistics.median(r['quotes'] for r in xs):4.0f}  "
                   f"median user prompts {statistics.median(r['user_prompts'] for r in xs):3.0f}")
 
+        rows_e1, series = lifecycle.revocation_exposure(a, g, keys)
+        write("revocation.csv", rows_e1)
+        (RESULTS / "revocation_series.json").write_text(json.dumps(series))
+        for r in rows_e1:
+            print(f"  revocation {r['scheme']:16} {r['verifier_policy']:28} "
+                  f"accepted {r['accepted_new_signatures']:5}  exposure {r['exposure_s']} s")
+        rows_e3 = lifecycle.accountability(a, g, keys)
+        write("accountability.csv", rows_e3)
+        for r in rows_e3:
+            print(f"  accountability {r['metric']:55} {r['value']}")
+
         samples, sizes = latency.run(a, g, args.latency_n)
         write("latency.csv", samples)
         summ = latency.summary(samples)
@@ -70,7 +83,18 @@ def main() -> None:
         for s in sizes:
             print(f"  size {s['scheme']:16} {s['bytes']} B")
 
+    with tempfile.TemporaryDirectory(prefix="ibtc-lc-") as d:   # E2 mutates key files
+        d = Path(d)
+        keygen(d / "keys")
+        (d / "work").mkdir()
+        rows_e2 = lifecycle.recovery_cost(d / "keys", d / "work")
+    write("recovery.csv", rows_e2)
+    for r in rows_e2:
+        print(f"  recovery {r['scheme']:16} {r['operation']:42} p50 {r['p50_ms']} ms  "
+              f"identity_changed={r['identity_changed']}")
+
     plots.attacks([r for r in rows if r["scheme"] in plots.SCHEMES], RESULTS / "fig_attacks")
+    plots.revocation(series, RESULTS / "fig_revocation")
     plots.latency(samples, RESULTS / "fig_latency")
     print(f"results in {RESULTS} ({time.time() - t0:.0f}s)")
 

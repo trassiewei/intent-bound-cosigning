@@ -2,10 +2,12 @@
 
 Scenes: (0) user-signed intent, (1) auto-tier payment, (2) human-tier booking approved on
 the user's device, (3) prompt injection from an evil merchant blocked, (4) replay and
-cross-verifier reuse rejected by verifiers.
+cross-verifier reuse rejected, (5) A's share leaks: A is replaced, identity unchanged,
+stolen share useless, (6) freeze takes effect at the signer, (7) receipt + dispute.
 """
 from __future__ import annotations
 
+import json
 import sys
 import time
 from pathlib import Path
@@ -123,6 +125,114 @@ def main() -> int:
                   f"({res.get('code')})")
             if ok:
                 failures.append(f"scene4: {label}")
+
+    scene(5, "A's share leaks: replace A, keep the identity")
+    import hashlib
+    import shutil
+    import subprocess
+
+    from arbiter.judge import judge
+    from ibtc_common.chanauth import ShareAuth
+    from ibtc_common.messages import build_message, signing_bytes
+    from ibtc_common.sidecar import OfflineShare, SidecarClient
+    from recovery import ceremony
+
+    keys = Path("keys")
+    stolen = Path("run/stolen_key_package_A.json")
+    shutil.copy(keys / "agent/key_package.json", stolen)
+    print(f"  attacker exfiltrated A's share -> {stolen}")
+    y_before = guard.get("/.well-known/did.json").json()["ibtc"]["key_id"]
+    # bring up a clean A instance with no share (fresh machine)
+    pid = Path("run/agent-sidecar.pid")
+    subprocess.run(["kill", pid.read_text().strip()], check=False)
+    time.sleep(0.3)
+    (keys / "agent/key_package.json").unlink()
+    log = open("run/agent-sidecar.log", "ab")  # noqa: SIM115
+    p = subprocess.Popen(["sidecar/target/release/sidecar", "serve", "--role", "agent",
+                          "--key", "keys/agent/key_package.json",
+                          "--pubkey", "keys/agent/pubkey_package.json", "--port", "8201"],
+                         stdout=log, stderr=log)
+    pid.write_text(str(p.pid))
+    new_a = SidecarClient("http://127.0.0.1:8201")
+    for _ in range(50):
+        try:
+            new_a.info()
+            break
+        except Exception:  # noqa: BLE001
+            time.sleep(0.1)
+    print(f"  new A instance provisioned? {new_a.info()['provisioned']}")
+    r = OfflineShare(keys / "offline/key_package_R.json", keys / "offline/pubkey_package.json")
+    t = time.perf_counter()
+    res = ceremony.rotate_agent(guard, dev, new_a, r)
+    print(f"  {G}rotate-agent ceremony (G+R repair, then refresh A/G/R): "
+          f"{(time.perf_counter() - t) * 1000:.0f} ms{X}; new share fingerprints {res['shares']}")
+    y_after = guard.get("/.well-known/did.json").json()["ibtc"]["key_id"]
+    print(f"  identity key_id before == after: {G if y_before == y_after else R}"
+          f"{y_before == y_after}{X} (verifiers did nothing)")
+    # the attacker runs their own sidecar with the stolen share on another port
+    att_dir = Path("run/attacker")
+    att_dir.mkdir(exist_ok=True)
+    shutil.copy(stolen, att_dir / "key_package.json")
+    shutil.copy(keys / "agent/pubkey_package.json", att_dir / "pubkey_package.json")
+    ap = subprocess.Popen(["sidecar/target/release/sidecar", "serve", "--role", "agent",
+                           "--key", str(att_dir / "key_package.json"),
+                           "--pubkey", str(att_dir / "pubkey_package.json"), "--port", "8299"],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(0.4)
+    try:
+        kid = y_after
+        m = build_message({"schema": "ibtc/payment@1", "type": "payment",
+                           "payee": {"id": "did:web:air.example", "verified_name": "Example Air"},
+                           "amount": {"value": 100, "currency": "USD"}, "ref": "steal"},
+                          "did:web:air.example", kid, iat=int(time.time()))
+        rr = guard.post("/v1/sign-requests", json={"m": m},
+                        auth=ShareAuth("A", SidecarClient("http://127.0.0.1:8299")))
+        print(f"  attacker with the stolen share asks G to co-sign -> "
+              f"{G if rr.status_code == 401 else R}{rr.status_code} {rr.json().get('reason')}{X}")
+        if rr.status_code != 401:
+            failures.append("scene5: stolen share accepted")
+    finally:
+        ap.terminate()
+    # The real agent keeps working on the new instance, same identity, end to end.
+    [r2] = honest.buy(HOTEL, "SF 2 nights")
+    flush(honest)
+    out = r2["out"]
+    if out["status"] == "needs_human":
+        flows.review_approval(guard, dev, out["approve_url"], lambda f: True)
+        out = poll(out["request_id"])
+    if out["status"] == "signed":
+        res = honest.submit(HOTEL, out["signed_message"])
+        flush(honest)
+        print(f"  {G}the agent keeps working with the same identity (new A instance){X}")
+        if not res.get("ok"):
+            failures.append("scene5: post-rotation signature rejected")
+    else:
+        failures.append("scene5: post-rotation signing failed")
+
+    scene(6, "user freezes: the next signature fails, verifiers are not told")
+    flows.freeze(guard, dev, "freeze")
+    out = request({"schema": "ibtc/payment@1", "type": "payment",
+                   "payee": {"id": "did:web:air.example", "verified_name": "Example Air"},
+                   "amount": {"value": 100, "currency": "USD"}, "ref": "fz"},
+                  "did:web:air.example")
+    print(f"  request_action right after freeze -> {G}{out['status']} ({out.get('reason')}){X}")
+    if out["status"] == "signed":
+        failures.append("scene6")
+    flows.freeze(guard, dev, "unfreeze")
+
+    scene(7, "privacy by default, accountability on dispute")
+    if air_sm:
+        msg_h = hashlib.sha256(signing_bytes(air_sm)).hexdigest()
+        rc = guard.get(f"/v1/receipts/{msg_h}").json()
+        print(f"  airline required a receipt; it reveals only {sorted(rc['entry']['event'])}")
+        cmd = ceremony._cmd("dispute", msg_h=msg_h)
+        b = guard.post("/v1/disputes", json=ceremony.user_signed(dev, cmd)).json()["bundle"]
+        cp = guard.get("/.well-known/did.json").json()["ibtc"]["checkpoint"]
+        verdict, why = judge(b, air_sm, cp)
+        print(f"  user discloses ONE purchase to an arbiter ({len(b['records'])} records, "
+              f"{len(json.dumps(b))} B): {G}{verdict}{X} — {why}")
+        if verdict != "authorized_by_intent":
+            failures.append("scene7")
 
     status = guard.get("/v1/status").json()
     print(f"\n{B}done in {time.time() - t0:.1f}s{X} · guard audit seq={status['audit_seq']} "

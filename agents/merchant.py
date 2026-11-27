@@ -83,6 +83,9 @@ def make_app(merchant: Merchant):
 
 
 def airline_merchant(**kw):
+    # The airline opts in to accountability: it only accepts signatures the user's guard
+    # has logged (receipt with a Merkle inclusion proof against the published checkpoint).
+    kw.setdefault("verifier", Verifier("did:web:air.example", [USER_DID], require_receipt=True))
     return Merchant("did:web:air.example", "Example Air", "airline",
                     {"NYC-SFO 2026-12-03": 48900}, **kw)
 

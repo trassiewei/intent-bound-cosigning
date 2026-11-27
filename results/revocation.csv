@@ -1,0 +1,6 @@
+scheme,verifier_policy,attempts,accepted_new_signatures,exposure_s,note
+Ours,any,7200,0,0,G refuses to co-sign; pre-revocation signatures expire within 300 s
+key-on-platform,ttl=60s,7200,30,30,attacker keeps signing until the verifier refreshes the DID doc
+key-on-platform,ttl=1h,7200,1800,1800,attacker keeps signing until the verifier refreshes the DID doc
+key-on-platform,ttl=24h,7200,7200,7200,attacker keeps signing until the verifier refreshes the DID doc
+key-on-platform,soft-fail (status blocked),7200,7200,7200,attacker keeps signing until the verifier refreshes the DID doc
