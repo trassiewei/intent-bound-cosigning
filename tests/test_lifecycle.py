@@ -50,8 +50,10 @@ def fresh(tmp_path):
 
 
 def identity_part(doc):
-    """Everything in the DID document that names the identity (not the log checkpoint)."""
-    return {**doc, "ibtc": {k: v for k, v in doc["ibtc"].items() if k != "checkpoint"}}
+    """Everything in the DID document that names the identity: not the log checkpoint and
+    not the verifying shares (custody, which refresh rotates; they still interpolate to Y)."""
+    return {**doc, "ibtc": {k: v for k, v in doc["ibtc"].items()
+                            if k not in ("checkpoint", "shares")}}
 
 
 def sign(s, ref="o"):

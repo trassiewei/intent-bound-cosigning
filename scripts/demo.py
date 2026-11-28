@@ -22,11 +22,13 @@ from agents.user_agent.extractor import extract
 from ibtc_common.didweb import DidWebResolver
 from ibtc_common.nlip import RESULT as RESULT_SF
 from ibtc_common.nlip import SIGNED_ACTION, message, send, structured
+from ibtc_common.tls import client as tls_client
 from user_device import flows
 from user_device.cli import show_env, show_fields
 from user_device.device import UserDevice
 
 GUARD = "http://127.0.0.1:8100"
+GUARD_TLS = "https://127.0.0.1:8110"     # mutual TLS: agent + ceremony endpoints
 AIR, HOTEL, EVIL = "http://127.0.0.1:8301", "http://127.0.0.1:8302", "http://127.0.0.1:8303"
 SPOOF = "http://127.0.0.1:8304"
 # Where each merchant's did:web document lives in this local simulation (production:
@@ -49,6 +51,7 @@ def flush(agent: TravelAgent):
 def main() -> int:
     t0 = time.time()
     guard = httpx.Client(base_url=GUARD, timeout=10)
+    courier = tls_client(GUARD_TLS, "keys/tls", "courier")   # the user's recovery tool
     dev = UserDevice.load()
     request, poll = http_request_action()
     resolver = DidWebResolver(clients={d: httpx.Client(base_url=u, timeout=5)
@@ -71,6 +74,7 @@ def main() -> int:
           " (lapses unless the device renews it)")
 
     scene(1, "in-envelope payment -> auto tier")
+    cp0 = guard.get("/.well-known/did.json").json()["ibtc"]["checkpoint"]
     [r] = honest.buy(AIR, "NYC-SFO 2026-12-03")
     flush(honest)
     out = r["out"]
@@ -188,7 +192,10 @@ def main() -> int:
     print(f"  new A instance provisioned? {new_a.info()['provisioned']}")
     r = OfflineShare(keys / "offline/key_package_R.json", keys / "offline/pubkey_package.json")
     t = time.perf_counter()
-    res = ceremony.rotate_agent(guard, dev, new_a, r)
+    plain = guard.post("/v1/lifecycle/ceremonies", json={})
+    print(f"  ceremony endpoints over plain HTTP -> {plain.status_code} "
+          f"{plain.json().get('reason')} (share material only moves over mutual TLS)")
+    res = ceremony.rotate_agent(courier, dev, new_a, r)
     print(f"  {G}rotate-agent ceremony (G+R repair, then refresh A/G/R): "
           f"{(time.perf_counter() - t) * 1000:.0f} ms{X}; new share fingerprints {res['shares']}")
     y_after = guard.get("/.well-known/did.json").json()["ibtc"]["key_id"]
@@ -210,9 +217,11 @@ def main() -> int:
                            "payee": {"id": "did:web:air.example", "verified_name": "Example Air"},
                            "amount": {"value": 100, "currency": "USD"}, "ref": "steal"},
                           "did:web:air.example", kid, iat=int(time.time()))
-        rr = guard.post("/v1/sign-requests", json={"m": m},
-                        auth=ShareAuth("A", SidecarClient("http://127.0.0.1:8299")))
-        print(f"  attacker with the stolen share asks G to co-sign -> "
+        # The attacker owned A's host, so they also have A's TLS client certificate.
+        att = tls_client(GUARD_TLS, "keys/tls", "agent")
+        rr = att.post("/v1/sign-requests", json={"m": m},
+                      auth=ShareAuth("A", SidecarClient("http://127.0.0.1:8299")))
+        print(f"  attacker with the stolen share + A's TLS cert asks G to co-sign -> "
               f"{G if rr.status_code == 401 else R}{rr.status_code} {rr.json().get('reason')}{X}")
         if rr.status_code != 401:
             failures.append("scene5: stolen share accepted")
@@ -244,7 +253,7 @@ def main() -> int:
     if out["status"] == "signed":
         failures.append("scene6")
     flows.freeze(guard, dev, "unfreeze")
-    out = ceremony.renew(guard, dev)
+    out = ceremony.renew(courier, dev)
     print(f"  {G}device renews the identity -> valid until "
           f"{time.strftime('%Y-%m-%d', time.gmtime(out['valid_until']))}{X} "
           "(without renewal G stops co-signing and verifiers reject it from the cached DID doc)")
@@ -262,6 +271,18 @@ def main() -> int:
               f"{len(json.dumps(b))} B): {G}{verdict}{X} — {why}")
         if verdict != "authorized_by_intent":
             failures.append("scene7")
+        from ibtc_common.checkpoint import verified_checkpoint
+        from ibtc_common.merkle import verify_consistency
+        d = guard.get("/.well-known/did.json").json()
+        cp1 = verified_checkpoint(d, d["id"])
+        pr = guard.get(f"/v1/transparency/consistency?first={cp0['size']}"
+                       f"&second={cp1['size']}").json()["proof"]
+        ok = verify_consistency(cp0["size"], cp1["size"], cp0["root"], cp1["root"], pr)
+        print(f"  checkpoint signed by G's share (bound to Y); log grew {cp0['size']} -> "
+              f"{cp1['size']} entries, consistency proof ({len(pr)} hashes): "
+              f"{G if ok else R}{'valid' if ok else 'FORK'}{X} (scene 5 rotated the shares)")
+        if not ok:
+            failures.append("scene7: consistency")
 
     status = guard.get("/v1/status").json()
     print(f"\n{B}done in {time.time() - t0:.1f}s{X} · guard audit seq={status['audit_seq']} "

@@ -28,6 +28,7 @@ from nacl.signing import VerifyKey
 
 from ibtc_common.chanauth import HEADER as AUTH_HEADER
 from ibtc_common.chanauth import ShareAuthVerifier, role_proof_message
+from ibtc_common.checkpoint import checkpoint_message, publish_shares
 from ibtc_common.didweb import did_document
 from ibtc_common.jcs import CanonError, jcs, parse
 from ibtc_common.messages import approval_digest, key_id
@@ -81,6 +82,7 @@ class GuardConfig:
     audit_path: Path | None = None       # None: in-memory chain only (tests)
     counter_path: Path | None = None     # monotonic counter (TPM stand-in)
     require_agent_auth: bool = True      # A must prove possession of s_A on every call
+    tls_required: bool = False           # agent/ceremony endpoints only over (m)TLS
 
 
 @dataclass
@@ -140,6 +142,16 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
         st.valid_until = int(cfg.clock()) + validity
 
     app = FastAPI(title="IBTC Guard")
+
+    if cfg.tls_required:
+        from ibtc_common.tls import TLS_ONLY_PREFIXES
+
+        @app.middleware("http")
+        async def require_tls(request: Request, call_next):
+            if request.url.path.startswith(TLS_ONLY_PREFIXES) and request.url.scheme != "https":
+                return JSONResponse({"ok": False, "status": "denied",
+                                     "reason": "tls_required"}, 403)
+            return await call_next(request)
     app.state.guard = st
     app.state.engine = engine
     app.state.cfg = cfg
@@ -243,17 +255,39 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
 
     # ------------------------------------------------------------ identity
 
+    cp_sigs: dict[tuple, str] = {}
+
+    def signed_checkpoint() -> dict:
+        """Merkle root only (reveals nothing), signed with s_G so G cannot deny it."""
+        with st.lock:
+            cp = audit.checkpoint()
+            key = (cp["size"], cp["root"], st.shares.get("G"))
+            if key not in cp_sigs:
+                cp_sigs.clear()
+                sig = sc.prove(checkpoint_message(cfg.did, cp["size"], cp["root"]))
+                cp_sigs[key] = base64.b64encode(sig).decode()
+            return {**cp, "sig": cp_sigs[key]}
+
     @app.get("/.well-known/did.json")
     def did_json():
         doc = did_document(cfg.did, y, status=identity_status(), valid_until=st.valid_until)
-        doc["ibtc"]["checkpoint"] = audit.checkpoint()   # Merkle root only: reveals nothing
+        doc["ibtc"]["checkpoint"] = signed_checkpoint()
+        doc["ibtc"]["shares"] = publish_shares(st.shares)   # public; bind to Y (checkpoint.py)
         return doc
 
     # ------------------------------------------------------------ transparency
 
     @app.get("/v1/transparency/checkpoint")
     def checkpoint():
-        return audit.checkpoint()
+        return signed_checkpoint()
+
+    @app.get("/v1/transparency/consistency")
+    def consistency(first: int, second: int):
+        """RFC 6962 consistency proof between two published tree sizes (?first=&second=)."""
+        with st.lock:
+            if not 0 <= first <= second <= len(audit.entries):
+                raise HTTPException(400, "bad_range")
+            return audit.consistency(first, second)
 
     @app.get("/v1/receipts/{msg_h}")
     def receipt(msg_h: str):

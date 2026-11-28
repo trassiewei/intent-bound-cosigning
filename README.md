@@ -18,9 +18,13 @@ controls, and need no changes.
   the key in the merchant's own did:web document. Unauthenticated replies are dropped
   before the LLM sees them, and order results are signed (non-repudiable receipts).
 - **Privacy by default, accountability on dispute.** Counterparties never see the user's
-  intent. G's log is a Merkle tree whose root is published; verifiers may demand a receipt
-  that the user's guard logged a signature; in a dispute the user discloses one
-  transaction's records to an arbiter, who decides without trusting G.
+  intent. G's log is a Merkle tree whose root is published as a checkpoint signed with G's
+  share (bound to Y: the published verifying shares interpolate to it). Verifiers may
+  demand a receipt that the user's guard logged a signature, and check each new
+  checkpoint against the last one with an RFC 6962 consistency proof, so a guard that shows
+  different histories to different parties is caught with signed evidence. In a dispute
+  the user discloses one transaction's records to an arbiter, who decides without
+  trusting G.
 - **Intent-bound co-signing.** G co-signs only actions inside an envelope the user signed
   on their own device, or actions the device approved byte-for-byte — so a prompt-injected
   agent cannot sign what the user did not intend.
@@ -34,7 +38,7 @@ Requirements: Linux/macOS, Rust stable (`rustup`), [`uv`](https://docs.astral.sh
 ```bash
 uv sync                 # Python deps (.venv)
 make keys               # FROST 2-of-3 shares (A, G, R) + group key Y, user-device key K_U
-make test               # Rust + Python tests (72)
+make test               # Rust + Python tests (84)
 make up                 # start every trust domain as a local process (ports below)
 make demo               # NLIP scenario: injection, look-alike merchant, agent compromise ->
                         # rotation, freeze, renewal, dispute (~1 s)
@@ -54,7 +58,7 @@ is the point — the identity Y does not.
 
 | Service | Port | Trust domain | Holds |
 |---|---|---|---|
-| guard (G) | 8100 | user / separate operator | policy, intents, budget hash chain, K_U public key |
+| guard (G) | 8100 (public HTTP) + 8110 (mutual TLS: A, ceremonies) | user / separate operator | policy, intents, budget hash chain, K_U public key |
 | guard-sidecar | 8101 | ″ | FROST key package G |
 | agent_signer (A) | 8200 | agent platform | nothing (coordinates) |
 | agent-sidecar | 8201 | ″ | FROST key package A |
@@ -99,9 +103,11 @@ implementation made decisions the spec left open.
 
 ## Simulated parts (stated in the report)
 
-- Trust domains are local processes on different ports. A authenticates to G with its share
-  (share-bound proofs), but the transport is plain loopback HTTP (no TLS), and ceremony
-  material carried by the recovery tool is not encrypted to its recipient.
+- Trust domains are local processes on different ports. A and the recovery tool reach G's
+  agent/ceremony endpoints over mutual TLS 1.3 (local CA from `scripts/tls.sh`, created by
+  `make keys`; the CA key is discarded after issuance) and A additionally proves its share
+  on every request. Ceremony material the recovery tool relays to A and R is not yet
+  encrypted end-to-end to its recipient; merchant NLIP traffic is plain loopback HTTP.
 - K_U is a software Ed25519 key; deployment would hold it in a passkey / secure element.
 - `did:web:localhost%3A8100` resolves over http; production did:web is https-only. Merchant
   DIDs (`did:web:air.example`, ...) are mapped to their local ports by a fixed table that

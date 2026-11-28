@@ -275,7 +275,32 @@ def accountability(a, g, keys: Path, n: int = 100) -> list[dict]:
             verdicts.append(judge(b, sm, cp)[0])
             judge_ms.append((time.perf_counter() - t) * 1000)
     log_size = len(app.state.audit.entries)
+    # Fork detection: a verifier that has seen the user's log is later shown a different
+    # history under the same DID and share (the shadow guard), and vice versa.
+    detected, cons_bytes = 0, []
+    trials = 20
+    for i in range(trials):
+        first, second = (guard, shadow) if i % 2 == 0 else (shadow, guard)
+        signer = agent if second is guard else outsider
+        res = DidWebResolver(clients={GUARD_DID: first})
+        v = Verifier(AIR, [GUARD_DID], resolver=res, clock=clock, require_receipt=True)
+        warm = (outsider if first is shadow else agent).request_action(
+            payment(AIR, 1, ref=f"fw{i}"), AIR)["signed_message"]
+        v.verify(dict(warm), AIR)
+        res._clients[GUARD_DID] = second
+        sm = signer.request_action(payment(AIR, 1, ref=f"fs{i}"), AIR)["signed_message"]
+        detected += v.verify(dict(sm), AIR).code == "log_fork"
+    for i in range(20):   # honest growth: consistency proof size between checkpoints
+        old = guard.get("/v1/transparency/checkpoint").json()["size"]
+        agent.request_action(payment(AIR, 1, ref=f"cg{i}"), AIR)
+        new = guard.get("/v1/transparency/checkpoint").json()["size"]
+        cons_bytes.append(len(jcs(guard.get(
+            f"/v1/transparency/consistency?first={old}&second={new}").json())))
     return [
+        {"metric": "forked log shown to a strict verifier, detected",
+         "value": f"{detected}/{trials}"},
+        {"metric": "consistency proof size, bytes (median)",
+         "value": statistics.median(cons_bytes)},
         {"metric": "signatures in user's log accepted (strict)", "value": f"{in_log['strict']}/{n}"},
         {"metric": "signatures in user's log accepted (lenient)", "value": f"{in_log['lenient']}/{n}"},
         {"metric": "signatures outside user's log accepted (strict)", "value": f"{out_log['strict']}/{n}"},

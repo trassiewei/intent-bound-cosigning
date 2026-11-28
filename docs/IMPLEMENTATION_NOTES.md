@@ -15,12 +15,26 @@
 - **设备恢复需要 R + 时间锁**（默认 24 h），旧设备可在期间取消；用户设备不能单独把权限交给新设备。
 - **吊销是终态**：K_U 或 R 都能吊销；之后 G 永不联签，DID 文档 `status=revoked`；verifier 的密钥缓存
   TTL 默认 60 s（之前的缺陷：缓存永不过期，撤销对 V 不生效）。
-- **透明日志**：审计链条目同时是 RFC 6962 Merkle 树叶子；DID 文档只发布 `{size, root}`。
-  **未实现一致性证明和见证者 gossip**：G 可以对不同的人展示不同的树（分叉）。verifier 记录看过的
-  检查点（`Verifier.witnessed`）作为日后对账证据，写成 future work。
-- **严格回执模式会让 V 多一次往返**到 G（进程内 ~3 ms），且 G 不可用时严格 V 会拒签（fail-closed）。
+- **透明日志**：审计链条目同时是 RFC 6962 Merkle 树叶子；DID 文档发布 `{size, root, sig}`。
+  `sig` 是 G 用 s_G 做的份额证明；DID 文档同时公开三个验证份额，任何人可用拉格朗日插值检查
+  `Y = 2·V_A − V_G`、`2·Y = 3·V_A − V_R`，所以检查点签名绑定到身份，但 Y 本身从不签它。
+  **一致性证明**：`/v1/transparency/consistency?first=&second=`（RFC 6962 §2.1.2 生成、RFC 9162
+  §2.1.4.2 验证，对 1..40 的所有 (m,n) 穷举测过）。严格 verifier（`require_receipt`，或
+  `check_consistency=True`）要求每个新检查点能接上它上次见过的；接不上（改前缀、同长不同根、
+  回滚变短）→ 该 DID 永久不信任（`log_fork`），两份签名检查点留作证据；同长不同根时
+  `checkpoint.is_fork` 可让第三方独立验证。**仍未实现见证者之间的 gossip**：只有「同一个 verifier
+  前后看到不同历史」能被发现，两个 verifier 各看一份要靠交换检查点。
+  刷新会改变验证份额，所以 DID 文档的 `shares` 字段会变（Y、verificationMethod 不变）。
+- **严格回执模式会让 V 多一次往返**到 G（进程内 ~4–5 ms，含一致性证明），且 G 不可用时严格 V 会
+  拒签（fail-closed）。
 - **争议包**先记录 `disclosed` 再生成，保证包里的检查点等于当时 DID 文档发布的那个。
 - 设备审批改为**从被签字节本地渲染**；与 G 显示不一致时直接拒绝。
+- **A↔G 走双向 TLS 1.3**：G 一个进程两个监听（`guard/serve.py`）：8100 公共 HTTP（did:web、
+  审批页、用户命令），8110 要求客户端证书（A、恢复工具）。配置 TLS 后 `/v1/sign-requests*` 和
+  `/v1/lifecycle/*` 在明文端口一律 403 `tls_required`。TLS 只管机密性和钉住 G，**不授权 A**：
+  A 仍要逐请求证明份额；demo 里攻击者拿着 A 主机上的 TLS 证书 + 被盗旧份额，照样 401。
+  更换 A 时不轮换 TLS 证书，正是因为身份凭证是份额。本地 CA 由 `make keys` 生成，签发后删 CA 私钥。
+  延迟 p50 从 15.6 ms（明文）到 16.1 ms。
 - **身份有效期（过期/续期）**：设备注册即「签发」，审计日志 `device` 事件记 `valid_until`
   （默认 90 天，`lifecycle.identity_validity_seconds`）。到期后 G 拒签（`expired_identity`），
   DID 文档 `status=expired`；verifier 用缓存文档里的 `valid_until` **本地**判过期，不需要再取文档、
@@ -73,7 +87,7 @@
 ## 未实现（spec 列为本版要做或隐含要求）
 
 - 商家签名收据尚未接入仲裁者（`judge` 只看用户侧证据）。
-- A↔G 的 TLS（T4）：A 已用份额认证，但传输层是本机明文 HTTP；仪式中转的材料未加密到接收方。
+- 仪式中转给 A、R 的材料未端到端加密到接收方（到 G 这一段已是 mTLS）。
 - Q1 后半句「换钥声明必须由旧 Y 签名」：现在的设计是 Y 永不更换（只换份额），因此不需要；
   若要真正换 Y（例如曲线迁移），仍需此流程。
 - Q3 的 number matching（高金额输入末两位）。

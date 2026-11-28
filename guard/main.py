@@ -19,6 +19,7 @@ cfg = GuardConfig(
     sidecar_url=os.environ.get("IBTC_GUARD_SIDECAR", "http://127.0.0.1:8101"),
     audit_path=RUN / "guard-audit.jsonl",
     counter_path=RUN / "guard-counter",
+    tls_required=bool(os.environ.get("IBTC_TLS_DIR")),
 )
 if "IBTC_POLICY" in os.environ:
     cfg.policy = load_yaml(Path(os.environ["IBTC_POLICY"]))

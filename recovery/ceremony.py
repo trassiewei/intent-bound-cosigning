@@ -2,8 +2,8 @@
 
 It holds nothing long-term. It is authorised by the user's device (K_U) or, when the
 device is lost, by the offline recovery share R, and it moves share material between G,
-a (new) A instance and R. In deployment every message it carries would be encrypted to
-its recipient; here they travel over loopback.
+a (new) A instance and R. It talks to G over mutual TLS (its own client certificate);
+material relayed to A and R is not yet encrypted end-to-end to its recipient.
 
   python -m recovery.ceremony refresh
   python -m recovery.ceremony rotate-agent --agent-sidecar http://127.0.0.1:8201
@@ -26,6 +26,7 @@ from guard.lifecycle import commit_message
 from ibtc_common.chanauth import role_proof_message
 from ibtc_common.jcs import jcs
 from ibtc_common.sidecar import OfflineShare, SidecarClient
+from ibtc_common.tls import client as tls_client
 from user_device.device import UserDevice
 
 
@@ -121,14 +122,15 @@ def revoke(guard: httpx.Client, reason: str, dev: UserDevice | None = None,
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("op", choices=["refresh", "rotate-agent", "recover-device", "renew", "revoke"])
-    p.add_argument("--guard", default="http://127.0.0.1:8100")
+    p.add_argument("--guard", default="https://127.0.0.1:8110")
+    p.add_argument("--tls", default="keys/tls")
     p.add_argument("--agent-sidecar", default="http://127.0.0.1:8201")
     p.add_argument("--keys", default="keys")
     p.add_argument("--new-key", help="hex file for the new device key (recover-device)")
     p.add_argument("--reason", default="")
     a = p.parse_args()
     keys = Path(a.keys)
-    g = httpx.Client(base_url=a.guard, timeout=30)
+    g = tls_client(a.guard, a.tls, "courier", timeout=30)
     r = OfflineShare(keys / "offline/key_package_R.json", keys / "offline/pubkey_package.json")
     if a.op == "refresh":
         out = refresh(g, UserDevice.load(keys / "user_device/ku_sk.hex"),

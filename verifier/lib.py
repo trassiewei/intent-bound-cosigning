@@ -21,6 +21,7 @@ import httpx
 from nacl.exceptions import BadSignatureError
 from nacl.signing import VerifyKey
 
+from ibtc_common.checkpoint import verified_checkpoint
 from ibtc_common.didweb import (
     DidWebResolver,
     document_status,
@@ -29,13 +30,14 @@ from ibtc_common.didweb import (
     origin,
 )
 from ibtc_common.jcs import CanonError, check
-from ibtc_common.merkle import entry_hash, verify_inclusion
+from ibtc_common.merkle import entry_hash, verify_consistency, verify_inclusion
 from ibtc_common.messages import signing_bytes
 from ibtc_common.schema import SchemaError, validate_message
 
 CLOCK_SKEW = 30
 CODES = ("bad_sig", "wrong_verifier", "expired", "replay", "unknown_key",
-         "tier_required", "schema_invalid", "revoked", "identity_expired", "no_receipt")
+         "tier_required", "schema_invalid", "revoked", "identity_expired", "no_receipt",
+         "log_fork")
 KEY_TTL = 60   # seconds a resolved DID document is trusted before re-fetching
 
 
@@ -59,7 +61,8 @@ class Verifier:
     def __init__(self, verifier_id: str, trusted_dids: list[str],
                  resolver: DidWebResolver | None = None,
                  clock: Callable[[], float] = time.time, skew: int = CLOCK_SKEW,
-                 key_ttl: int = KEY_TTL, require_receipt: bool = False):
+                 key_ttl: int = KEY_TTL, require_receipt: bool = False,
+                 check_consistency: bool | None = None):
         self.verifier_id = verifier_id
         self.trusted_dids = list(trusted_dids)
         self.resolver = resolver or DidWebResolver()
@@ -69,6 +72,13 @@ class Verifier:
         # Opt-in accountability: accept only signatures the user's guard has logged.
         self.require_receipt = require_receipt
         self.witnessed: list[dict] = []     # checkpoints seen (evidence against forks)
+        # Each newly seen signed checkpoint must extend the last one (RFC 6962 consistency
+        # proof); otherwise the DID is distrusted and both signed checkpoints are kept as
+        # evidence. On by default for accountability-minded (receipt-requiring) verifiers.
+        self.check_consistency = require_receipt if check_consistency is None \
+            else check_consistency
+        self.last_checkpoint: dict[str, dict] = {}
+        self.forks: dict[str, dict] = {}    # did -> {"old": cp, "new": cp}
         self._key_did: dict[str, str] = {}
         self._keys: dict[str, bytes] = {}
         self._revoked: set[str] = set()
@@ -88,9 +98,12 @@ class Verifier:
                 ks = keys_from_document(doc, did)
             except (httpx.HTTPError, ValueError, KeyError, TypeError):
                 continue  # unreachable/invalid DID doc contributes no keys (fail closed)
-            vu = document_valid_until(doc)
             for k in ks:
                 self._key_did[k] = did
+            if self.check_consistency and self._witness(did, doc) is None:
+                continue  # forked or unsigned log: no keys from this DID
+            vu = document_valid_until(doc)
+            for k in ks:
                 if vu is not None:
                     self._valid_until[k] = vu
                 else:
@@ -126,6 +139,8 @@ class Verifier:
         if y is None:
             if kid in self._revoked:
                 return _err("revoked")
+            if self._key_did.get(kid) in self.forks:
+                return _err("log_fork")
             return _err("identity_expired" if kid in self._expired else "unknown_key")
         try:
             VerifyKey(y).verify(msg, sig)  # standard Ed25519
@@ -143,8 +158,10 @@ class Verifier:
             return _err("expired")
         if require_tier is not None and signed_message.get("tier") != require_tier:
             return _err("tier_required")
-        if self.require_receipt and not self._receipt_ok(signed_message):
-            return _err("no_receipt")
+        if self.require_receipt:
+            code = self._receipt_ok(signed_message)
+            if code:
+                return _err(code)
         rk = (signed_message["key_id"], signed_message["nonce"])
         with self._lock:
             self._replay = {k: e for k, e in self._replay.items() if e + self.skew >= now}
@@ -153,22 +170,54 @@ class Verifier:
             self._replay[rk] = signed_message["exp"]
         return OK
 
-    def _receipt_ok(self, sm: dict) -> bool:
-        """The co-signing record for this exact message is in the user's published log."""
+    def _witness(self, did: str, doc: dict) -> dict | None:
+        """Accept the document's signed checkpoint only if it extends the last one seen."""
+        if did in self.forks:
+            return None
+        cp = verified_checkpoint(doc, did)
+        if cp is None:
+            return None
+        old = self.last_checkpoint.get(did)
+        if old is not None and (old["size"], old["root"]) != (cp["size"], cp["root"]):
+            proof: list[str] = []
+            if 0 < old["size"] < cp["size"]:
+                try:
+                    proof = self.resolver.fetch(
+                        did, f"{origin(did)}/v1/transparency/consistency"
+                             f"?first={old['size']}&second={cp['size']}").get("proof", [])
+                except (httpx.HTTPError, ValueError, KeyError, TypeError):
+                    return None     # cannot check now: fail closed, retry later
+            if not verify_consistency(old["size"], cp["size"], old["root"], cp["root"], proof):
+                self.forks[did] = {"old": old, "new": cp}
+                return None
+        if old is None or cp["size"] >= old["size"]:
+            self.last_checkpoint[did] = cp
+        return cp
+
+    def _receipt_ok(self, sm: dict) -> str | None:
+        """The co-signing record for this exact message is in the user's published log.
+        Returns None if so, else an error code."""
         did = self._key_did.get(sm["key_id"])
         if did is None:
-            return False
+            return "no_receipt"
         msg_h = hashlib.sha256(signing_bytes(sm)).hexdigest()
         try:
             rc = self.resolver.fetch(did, f"{origin(did)}/v1/receipts/{msg_h}")
-            cp = self.resolver.resolve(did).get("ibtc", {}).get("checkpoint", {})
+            doc = self.resolver.resolve(did)
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
-            return False
+            return "no_receipt"
+        if self.check_consistency:
+            cp = self._witness(did, doc)
+            if cp is None:
+                return "log_fork" if did in self.forks else "no_receipt"
+        else:
+            cp = doc.get("ibtc", {}).get("checkpoint", {})
         e, inc = rc.get("entry", {}), rc.get("inclusion", {})
         ok = (e.get("event", {}).get("t") == "signed" and e["event"].get("msg_h") == msg_h
               and entry_hash(e) == e.get("h")
               and inc.get("root") == cp.get("root") and inc.get("size") == cp.get("size")
               and verify_inclusion(e["h"], inc["index"], inc["size"], inc["path"], cp["root"]))
-        if ok:
-            self.witnessed.append(cp)
-        return ok
+        if not ok:
+            return "no_receipt"
+        self.witnessed.append(cp)
+        return None

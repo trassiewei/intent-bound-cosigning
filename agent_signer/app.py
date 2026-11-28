@@ -17,12 +17,14 @@ from ibtc_common.chanauth import ShareAuth
 from ibtc_common.jcs import CanonError
 from ibtc_common.messages import attach_sig, build_message, key_id, signing_bytes
 from ibtc_common.sidecar import SidecarClient, SidecarError
+from ibtc_common.tls import client as tls_client
 
 
 @dataclass
 class AgentConfig:
     sidecar_url: str = "http://127.0.0.1:8201"
     guard_url: str = "http://127.0.0.1:8100"
+    tls_dir: str | None = None           # mutual TLS to G when guard_url is https
     clock: Callable[[], float] = time.time
 
 
@@ -33,7 +35,7 @@ class AgentSigner:
                  guard: httpx.Client | None = None):
         self.cfg = cfg
         self.sc = sidecar or SidecarClient(cfg.sidecar_url)
-        self.guard = guard or httpx.Client(base_url=cfg.guard_url, timeout=10.0)
+        self.guard = guard or tls_client(cfg.guard_url, cfg.tls_dir, "agent")
         self.kid = key_id(self.sc.pubkey())
         # A authenticates to G with its FROST share (no separate channel credential).
         self.auth = ShareAuth("A", self.sc, cfg.clock)

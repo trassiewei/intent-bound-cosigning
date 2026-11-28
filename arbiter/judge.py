@@ -31,7 +31,7 @@ def _sig_ok(pub: bytes, msg: bytes, sig_b64: str) -> bool:
 def judge(bundle: dict, m: dict, checkpoint: dict) -> tuple[str, str]:
     """`checkpoint` is what the arbiter obtained independently (from the DID document)."""
     cp = bundle.get("checkpoint", {})
-    if cp != checkpoint:
+    if (cp.get("size"), cp.get("root")) != (checkpoint.get("size"), checkpoint.get("root")):
         return "invalid_evidence", "checkpoint mismatch"
     events = []
     for rec in bundle.get("records", []):

@@ -72,11 +72,15 @@ Roles: A (agent platform), G (guard, user's domain), R (offline recovery), user 
 - **Mutual authentication** (user↔agent: K_U envelopes/approvals; agent→G: share-bound;
   agent→merchant: Y signatures; merchant→agent: did:web challenge-response proofs, 329 B,
   verify 0.04 ms). Authentication ≠ honesty: the evil merchant authenticates; G stops it.
-- **Transparency and disputes**: Merkle log, checkpoint in DID doc, receipts, dispute
-  bundles, arbiter.
+- **Transparency and disputes**: Merkle log; checkpoint in the DID doc signed with s_G
+  and bound to Y by share interpolation (Y = 2V_A − V_G); RFC 6962 consistency proofs, so a
+  strict verifier detects a forked or rewound log and keeps two signed checkpoints as
+  transferable evidence; receipts, dispute bundles, arbiter.
+- **Transport**: A and the recovery courier reach G over mutual TLS 1.3; TLS is not the
+  credential (stolen TLS cert + stolen old share → 401).
 - **Why threshold signing** (table from SPEC).
 - Implementation: Rust sidecar (frost-ed25519 3.0) for all share operations incl. offline
-  R; Python services; 72 tests. Implementation lessons: frost-core 3.0.0 `refresh_share`
+  R; Python services; 84 tests. Implementation lessons: frost-core 3.0.0 `refresh_share`
   leaves `KeyPackage.verifying_share` stale; FastAPI's JSON parser resolves duplicate keys;
   running A's round 1 before G decides lets an attacker exhaust nonce sessions; a
   `tier=human` request pre-deducted budget; verifier key caches made revocation silently
@@ -101,17 +105,20 @@ stolen share cannot authenticate to G afterwards. Re-keying a platform-held key 
 the key verifiers must fetch and leaves the old key usable until each refreshes (E1).
 
 **E3 accountability** (`accountability.csv`): strict verifiers accept 100/100 signatures in
-the user's log and 0/100 produced outside it (lenient: 100/100); strict verification incl.
-receipt fetch p50 3.0 ms (in-process); receipt 696 B; dispute bundle 3.8 KB (4 records);
-arbiter 0.14 ms; counterparty-visible artefacts contain no intent data.
+the user's log and 0/100 produced outside it (lenient: 100/100); a forked history shown to
+a strict verifier that saw the other one is detected 20/20 (both directions); consistency
+proof 373 B; strict verification incl. receipt + consistency check p50 4.8 ms (in-process);
+receipt 696 B; dispute bundle 3.8 KB (4 records); arbiter 0.13 ms; counterparty-visible
+artefacts contain no intent data.
 
 **E4 intent-bound co-signing** (`fig_attacks`): 9 attacks × 100 trials; Ours 0% on all
 except in-envelope abuse (bounded by the cap, $994 vs $9,940 for B1/B3); AP2-style B4 fails
 on cross-verifier salami, key substitution and stolen platform secrets. Budget probing:
 B4 reveals the cap in 1 quote; Ours median error $211.50 (2 quotes).
 
-**E5 overhead**: co-signing p50 15.6 ms over loopback HTTP (incl. share-bound auth) vs
-0.03 ms local; signed message 503 B (unchanged).
+**E5 overhead**: co-signing p50 16.1 ms end-to-end with A↔G over mutual TLS 1.3 (incl.
+share-bound auth; 15.6 ms over plain HTTP) vs 0.02 ms local; signed message 503 B
+(unchanged); merchant reply proof 329 B, verify 0.04 ms.
 
 ## 5 Reproducibility (15%)
 
@@ -121,9 +128,9 @@ simulated parts listed in the README.
 ## Limitations
 
 Lifecycle relies on G's availability (fail-closed) and honesty for co-signing decisions;
-transparency makes G's misbehaviour detectable only with consistency proofs/gossip (not
-implemented); A and G under one operator collapses to a single point; R + compromised A
+fork detection covers what one verifier sees over time; cross-verifier gossip of
+checkpoints is not implemented; A and G under one operator collapses to a single point; R + compromised A
 can still sign for lenient verifiers; in-envelope selection attacks (A-VIP) remain;
-software K_U; no TLS in the prototype; trusted-dealer issuance (DKG = future work);
+software K_U; ceremony material not end-to-end encrypted to A/R (G leg is mTLS); trusted-dealer issuance (DKG = future work);
 merchant DIDs resolved via a fixed local table (stands in for DNS+TLS); device recovery time lock trades availability for
 safety; fixed Y links the user across verifiers (pairwise rerandomised keys = future work).

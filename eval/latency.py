@@ -1,7 +1,7 @@
 """Signing latency (excluding human time) and message size: B1 vs A+G FROST.
 
-Ours is measured end-to-end through real processes over loopback HTTP: LLM-facing
-request_action on A -> A's sidecar -> G (policy + budget + its sidecar) -> aggregate.
+Ours is measured end-to-end through real processes: LLM-facing request_action on A ->
+A's sidecar -> G over mutual TLS 1.3 (policy + budget + its sidecar) -> aggregate.
 """
 from __future__ import annotations
 
@@ -63,13 +63,18 @@ def run(a, g, n: int = 1000) -> tuple[list[dict], list[dict]]:
     # ---- Ours: full stack in separate processes
     with tempfile.TemporaryDirectory(prefix="ibtc-lat-") as d:
         d = Path(d)
-        gp, ap = free_port(), free_port()
-        guard = _uvicorn("guard.main:app", gp, {
-            "IBTC_GUARD_PORT": str(gp), "IBTC_GUARD_SIDECAR": g.url, "IBTC_RUN_DIR": str(d),
-            "IBTC_POLICY": str(ROOT / "config/policy_bench.yaml")}, d / "guard.log")
+        gp, tp, ap = free_port(), free_port(), free_port()
+        tls = d / "tls"
+        subprocess.run([str(ROOT / "scripts/tls.sh"), str(tls)], check=True,
+                       capture_output=True)
+        glog = open(d / "guard.log", "wb")  # noqa: SIM115
+        guard = subprocess.Popen([sys.executable, "-m", "guard.serve"], cwd=ROOT, env={
+            **os.environ, "IBTC_GUARD_PORT": str(gp), "IBTC_GUARD_AGENT_PORT": str(tp),
+            "IBTC_TLS_DIR": str(tls), "IBTC_GUARD_SIDECAR": g.url, "IBTC_RUN_DIR": str(d),
+            "IBTC_POLICY": str(ROOT / "config/policy_bench.yaml")}, stdout=glog, stderr=glog)
         agent = _uvicorn("agent_signer.main:app", ap, {
-            "IBTC_AGENT_SIDECAR": a.url, "IBTC_GUARD_URL": f"http://127.0.0.1:{gp}"},
-            d / "agent.log")
+            "IBTC_AGENT_SIDECAR": a.url, "IBTC_GUARD_URL": f"https://127.0.0.1:{tp}",
+            "IBTC_TLS_DIR": str(tls)}, d / "agent.log")
         try:
             _wait(f"http://127.0.0.1:{gp}/.well-known/did.json")
             _wait(f"http://127.0.0.1:{ap}/docs")

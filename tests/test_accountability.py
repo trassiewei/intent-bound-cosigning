@@ -43,7 +43,7 @@ def test_receipts_and_checkpoints_reveal_no_intent(system):
     rc = system.guard.get(f"/v1/receipts/{msg_h}").json()
     assert set(rc["entry"]["event"]) == {"t", "rid", "msg_h"}
     doc = system.guard.get("/.well-known/did.json").json()
-    assert set(doc["ibtc"]["checkpoint"]) == {"size", "root"}
+    assert set(doc["ibtc"]["checkpoint"]) == {"size", "root", "sig"}
     # Nothing a counterparty can see mentions the 600.00 USD cap or the allowlist.
     visible = json.dumps([sm, rc, doc])
     assert "60000" not in visible and "max_total" not in visible

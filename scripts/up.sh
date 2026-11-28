@@ -6,6 +6,7 @@ SC=sidecar/target/release/sidecar
 PY=.venv/bin/python
 mkdir -p run
 [ -f keys/agent/key_package.json ] || { echo "run 'make keys' first" >&2; exit 1; }
+[ -f keys/tls/ca.pem ] || ./scripts/tls.sh keys/tls
 
 start() {  # name, command...
   local name=$1; shift
@@ -26,8 +27,10 @@ start guard-sidecar $SC serve --role guard --key keys/guard/key_package.json --p
 start agent-sidecar $SC serve --role agent --key keys/agent/key_package.json --pubkey keys/pubkey_package.json --port 8201
 wait_http http://127.0.0.1:8101/pubkey
 wait_http http://127.0.0.1:8201/pubkey
-start guard $PY -m uvicorn guard.main:app --host 127.0.0.1 --port 8100 --log-level warning
-start agent-signer $PY -m uvicorn agent_signer.main:app --host 127.0.0.1 --port 8200 --log-level warning
+# G: public HTTP on 8100 (did:web, approval pages) + mutual TLS on 8110 (A and ceremonies)
+start guard env IBTC_TLS_DIR=keys/tls $PY -m guard.serve
+start agent-signer env IBTC_GUARD_URL=https://127.0.0.1:8110 IBTC_TLS_DIR=keys/tls \
+  $PY -m uvicorn agent_signer.main:app --host 127.0.0.1 --port 8200 --log-level warning
 start airline $PY -m uvicorn agents.merchant:airline --host 127.0.0.1 --port 8301 --log-level warning
 start hotel $PY -m uvicorn agents.merchant:hotel --host 127.0.0.1 --port 8302 --log-level warning
 start evil-merchant $PY -m uvicorn agents.merchant:evil --host 127.0.0.1 --port 8303 --log-level warning
@@ -38,4 +41,4 @@ for p in 8301 8302 8303 8304; do wait_http http://127.0.0.1:$p/health; done
 # P0.2: register K_U's public key with G (idempotent).
 curl -sf -X POST http://127.0.0.1:8100/v1/device -H 'content-type: application/json' \
   -d "{\"pubkey_hex\":\"$(cat keys/ku_pub.hex)\"}" >/dev/null
-echo "up: guard :8100  guard-sidecar :8101  agent-signer :8200  agent-sidecar :8201  airline :8301  hotel :8302  evil :8303  spoof :8304"
+echo "up: guard :8100 (+mTLS :8110)  guard-sidecar :8101  agent-signer :8200  agent-sidecar :8201  airline :8301  hotel :8302  evil :8303  spoof :8304"

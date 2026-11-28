@@ -15,10 +15,12 @@ sidecar: $(SIDECAR)
 keys: $(SIDECAR)
 	$(SIDECAR) keygen --min 2 --max 3 --out $(KEYS)/
 	$(PY) -m user_device.keygen --out $(KEYS)
+	./scripts/tls.sh $(KEYS)/tls
 
 keys-force: $(SIDECAR)
 	$(SIDECAR) keygen --min 2 --max 3 --out $(KEYS)/ --force
 	$(PY) -m user_device.keygen --out $(KEYS) --force
+	./scripts/tls.sh $(KEYS)/tls --force
 
 up: $(SIDECAR)
 	./scripts/up.sh

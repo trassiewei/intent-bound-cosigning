@@ -21,7 +21,14 @@ import threading
 from pathlib import Path
 
 from ibtc_common.jcs import jcs, parse
-from ibtc_common.merkle import _leaf, entry_hash, merkle_path, merkle_root, verify_inclusion  # noqa: F401
+from ibtc_common.merkle import (  # noqa: F401
+    _leaf,
+    consistency_proof,
+    entry_hash,
+    merkle_path,
+    merkle_root,
+    verify_inclusion,
+)
 
 GENESIS = "0" * 64
 
@@ -105,6 +112,12 @@ class AuditLog:
         size = len(self.entries) if size is None else size
         leaves = [_leaf(e["h"]) for e in self.entries[:size]]
         return {"index": index, "size": size, "path": merkle_path(leaves, index),
+                "root": merkle_root(leaves).hex()}
+
+    def consistency(self, first: int, second: int) -> dict:
+        """RFC 6962 proof that the tree of size `first` is a prefix of size `second`."""
+        leaves = [_leaf(e["h"]) for e in self.entries[:second]]
+        return {"from": first, "to": second, "proof": consistency_proof(leaves, first),
                 "root": merkle_root(leaves).hex()}
 
     def find(self, pred) -> list[int]:
