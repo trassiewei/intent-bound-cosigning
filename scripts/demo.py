@@ -2,8 +2,10 @@
 
 Scenes: (0) user-signed intent, (1) auto-tier payment, (2) human-tier booking approved on
 the user's device, (3) prompt injection from an evil merchant blocked, (4) replay and
-cross-verifier reuse rejected, (5) A's share leaks: A is replaced, identity unchanged,
-stolen share useless, (6) freeze takes effect at the signer, (7) receipt + dispute.
+cross-verifier reuse rejected, (3b) a look-alike merchant fails mutual authentication,
+(5) A's share leaks: A is replaced, identity unchanged,
+stolen share useless, (6) freeze takes effect at the signer; expiry and renewal,
+(7) receipt + dispute.
 """
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ import yaml
 
 from agents.user_agent.agent import TravelAgent, http_request_action
 from agents.user_agent.extractor import extract
+from ibtc_common.didweb import DidWebResolver
 from ibtc_common.nlip import RESULT as RESULT_SF
 from ibtc_common.nlip import SIGNED_ACTION, message, send, structured
 from user_device import flows
@@ -25,6 +28,11 @@ from user_device.device import UserDevice
 
 GUARD = "http://127.0.0.1:8100"
 AIR, HOTEL, EVIL = "http://127.0.0.1:8301", "http://127.0.0.1:8302", "http://127.0.0.1:8303"
+SPOOF = "http://127.0.0.1:8304"
+# Where each merchant's did:web document lives in this local simulation (production:
+# https://<domain>/.well-known/did.json, authenticated by the domain's TLS certificate).
+DID_HOSTS = {"did:web:air.example": AIR, "did:web:hotel.example": HOTEL,
+             "did:web:evil.example": EVIL}
 B, R, G, Y, D, X = "\033[1m", "\033[31m", "\033[32m", "\033[33m", "\033[2m", "\033[0m"
 
 
@@ -43,8 +51,10 @@ def main() -> int:
     guard = httpx.Client(base_url=GUARD, timeout=10)
     dev = UserDevice.load()
     request, poll = http_request_action()
-    honest = TravelAgent(request)
-    hijacked = TravelAgent(request, hijackable=True)
+    resolver = DidWebResolver(clients={d: httpx.Client(base_url=u, timeout=5)
+                                       for d, u in DID_HOSTS.items()})
+    honest = TravelAgent(request, resolver=resolver)
+    hijacked = TravelAgent(request, resolver=resolver, hijackable=True)
     directory = yaml.safe_load(Path("config/payees.yaml").read_text())
     failures = []
 
@@ -56,6 +66,9 @@ def main() -> int:
     print(f"  extractor (sees only this message) -> draft; review page {d['review_url']}")
     res = flows.confirm_intent(guard, dev, d["draft_id"], lambda e: (show_env(e), True)[1])
     print(f"  {G}intent active: {res.get('intent_id')}{X}")
+    vu = guard.get("/.well-known/did.json").json()["ibtc"].get("valid_until")
+    print(f"  identity issued to this device, valid until {time.strftime('%Y-%m-%d', time.gmtime(vu))}"
+          " (lapses unless the device renews it)")
 
     scene(1, "in-envelope payment -> auto tier")
     [r] = honest.buy(AIR, "NYC-SFO 2026-12-03")
@@ -114,6 +127,18 @@ def main() -> int:
                   f"({final.get('reason')})")
             if final["status"] == "signed":
                 failures.append("scene3: signed after review")
+
+    scene("3b", "look-alike endpoint claims to be Example Air")
+    [r] = honest.buy(SPOOF, "NYC-SFO 2026-12-03", expect_did="did:web:air.example")
+    flush(honest)
+    print(f"  offer from the look-alike -> {G}{r['out']['status']} ({r['out']['reason']}){X}: "
+          "its reply is not signed by the key in air.example's DID document")
+    if r["out"]["status"] != "refused":
+        failures.append("scene3b: spoofed counterparty accepted")
+    if honest.confirmations:
+        c = honest.confirmations[0]
+        print(f"  (scene 1's order confirmation is signed by {c['proof']['did']} over "
+              f"msg_h {c['result']['msg_h'][:12]}… — the merchant cannot deny it later)")
 
     scene(4, "attacker replays / re-routes a captured signature")
     if air_sm:
@@ -219,6 +244,10 @@ def main() -> int:
     if out["status"] == "signed":
         failures.append("scene6")
     flows.freeze(guard, dev, "unfreeze")
+    out = ceremony.renew(guard, dev)
+    print(f"  {G}device renews the identity -> valid until "
+          f"{time.strftime('%Y-%m-%d', time.gmtime(out['valid_until']))}{X} "
+          "(without renewal G stops co-signing and verifiers reject it from the cached DID doc)")
 
     scene(7, "privacy by default, accountability on dispute")
     if air_sm:

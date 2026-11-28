@@ -9,3 +9,4 @@ g_session_ttl_seconds: 60     # G's round-1 nonce lifetime; reservation rolls ba
 lifecycle:
   ceremony_ttl_seconds: 600
   device_recovery_delay_seconds: 86400   # time lock before an R-authorised new device activates
+  identity_validity_seconds: 7776000      # 90 days; the identity lapses unless K_U renews it

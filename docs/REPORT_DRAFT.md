@@ -16,7 +16,13 @@ author's decision. Related work and sources: `docs/TRACK2_AUDIT.md`.
    receipts; one transaction can be disclosed to an arbiter who decides without trusting
    the co-signer. Strict verifiers also reject signatures produced outside the user's log,
    closing the "recovery share + agent compromised" bypass.
-3. **Intent-bound co-signing** that keeps verifiers unchanged (plain Ed25519), with an
+   Completes the lifecycle: issuance binds the identity to the user's device with an
+   expiry (`valid_until`) that G enforces and verifiers check from cached documents;
+   only the device can renew.
+3. **Mutual agent-to-agent authentication over NLIP**: verifiers authenticate the agent
+   by Y; the agent authenticates counterparties by challenge-response under their did:web
+   keys before any reply reaches the LLM; order results become signed receipts.
+4. **Intent-bound co-signing** that keeps verifiers unchanged (plain Ed25519), with an
    evaluation against B1/B3/AP2-style baselines on NLIP.
 
 Do not claim: first threshold signing for LLM agents (KITA, arXiv 2609.05901), trusted
@@ -39,8 +45,9 @@ and agent-to-agent authentication, and explicit privacy/accountability trade-off
 Travel agent ↔ airline / hotel / malicious merchant over NLIP (`nlip_server` apps;
 signed actions as structured sub-message `ibtc-signed-action/1`, JCS-stable across NLIP —
 SP3). `make demo` walks through: user-signed intent → auto-tier purchase → device-approved
-booking → injected payment blocked → replay rejected → **A's share leaks: new A instance,
-same identity, stolen share refused by G** → **freeze takes effect at the signer** →
+booking → injected payment blocked → **look-alike "Example Air" fails mutual
+authentication** → replay rejected → **A's share leaks: new A instance,
+same identity, stolen share refused by G** → **freeze takes effect at the signer; device renews the identity** →
 **airline requires a receipt; the user discloses one purchase to an arbiter**.
 [Optional: one paragraph proposing `ibtc-*` sub-message types as an NLIP/ECMA-430 extension.]
 
@@ -52,18 +59,24 @@ Roles: A (agent platform), G (guard, user's domain), R (offline recovery), user 
 - **Co-signing**: FROST(Ed25519) 2-of-3; G co-signs only inside a device-signed envelope
   or for an action the device approved byte-for-byte (rendered on the device from the
   signed bytes). Deterministic policy (~200 LoC), cumulative budgets across verifiers.
-- **Lifecycle** (table): freeze, refresh, rotate-agent (repair + refresh), device recovery
-  (R + 24 h cancellable time lock), revoke (K_U or R; final; DID status).
+- **Lifecycle** (table, maps 1:1 to the track's list): issuance (keygen + device
+  registration with `valid_until`), rotation (refresh; rotate-agent = repair + refresh),
+  expiration (G refuses, V checks cached `valid_until`; K_U renews, R cannot), revocation
+  (K_U or R; final; DID status), recovery (device: R + 24 h cancellable time lock;
+  agent: rotate-agent); plus freeze.
   Key insight: because every signature needs G's share, lifecycle state lives at the
   signer; verifiers only need the stable Y.
 - **Share-bound channel authentication**: each party proves possession of its share
   (Ed25519 under its public verifying share); refreshing shares rotates these credentials
   for free — no separate certificates to manage.
+- **Mutual authentication** (user↔agent: K_U envelopes/approvals; agent→G: share-bound;
+  agent→merchant: Y signatures; merchant→agent: did:web challenge-response proofs, 329 B,
+  verify 0.04 ms). Authentication ≠ honesty: the evil merchant authenticates; G stops it.
 - **Transparency and disputes**: Merkle log, checkpoint in DID doc, receipts, dispute
   bundles, arbiter.
 - **Why threshold signing** (table from SPEC).
 - Implementation: Rust sidecar (frost-ed25519 3.0) for all share operations incl. offline
-  R; Python services; 66 tests. Implementation lessons: frost-core 3.0.0 `refresh_share`
+  R; Python services; 72 tests. Implementation lessons: frost-core 3.0.0 `refresh_share`
   leaves `KeyPackage.verifying_share` stale; FastAPI's JSON parser resolves duplicate keys;
   running A's round 1 before G decides lets an attacker exhaust nonce sessions; a
   `tier=human` request pre-deducted budget; verifier key caches made revocation silently
@@ -111,5 +124,6 @@ Lifecycle relies on G's availability (fail-closed) and honesty for co-signing de
 transparency makes G's misbehaviour detectable only with consistency proofs/gossip (not
 implemented); A and G under one operator collapses to a single point; R + compromised A
 can still sign for lenient verifiers; in-envelope selection attacks (A-VIP) remain;
-software K_U; no TLS in the prototype; device recovery time lock trades availability for
+software K_U; no TLS in the prototype; trusted-dealer issuance (DKG = future work);
+merchant DIDs resolved via a fixed local table (stands in for DNS+TLS); device recovery time lock trades availability for
 safety; fixed Y links the user across verifiers (pairwise rerandomised keys = future work).

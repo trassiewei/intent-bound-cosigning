@@ -8,6 +8,7 @@ its recipient; here they travel over loopback.
   python -m recovery.ceremony refresh
   python -m recovery.ceremony rotate-agent --agent-sidecar http://127.0.0.1:8201
   python -m recovery.ceremony recover-device --new-key keys/user_device/ku_sk_new.hex
+  python -m recovery.ceremony renew                 # extend the identity's validity
   python -m recovery.ceremony revoke --reason "laptop stolen"
 """
 from __future__ import annotations
@@ -104,6 +105,12 @@ def cancel_recovery(guard: httpx.Client, dev: UserDevice, clock=time.time) -> di
                           json=user_signed(dev, _cmd("cancel_device_recovery", clock))))
 
 
+def renew(guard: httpx.Client, dev: UserDevice, valid_until: int | None = None,
+          clock=time.time) -> dict:
+    kw = {"valid_until": valid_until} if valid_until is not None else {}
+    return _ok(guard.post("/v1/lifecycle/renew", json=user_signed(dev, _cmd("renew", clock, **kw))))
+
+
 def revoke(guard: httpx.Client, reason: str, dev: UserDevice | None = None,
            r: OfflineShare | None = None, clock=time.time) -> dict:
     cmd = _cmd("revoke", clock, reason=reason)
@@ -113,7 +120,7 @@ def revoke(guard: httpx.Client, reason: str, dev: UserDevice | None = None,
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    p.add_argument("op", choices=["refresh", "rotate-agent", "recover-device", "revoke"])
+    p.add_argument("op", choices=["refresh", "rotate-agent", "recover-device", "renew", "revoke"])
     p.add_argument("--guard", default="http://127.0.0.1:8100")
     p.add_argument("--agent-sidecar", default="http://127.0.0.1:8201")
     p.add_argument("--keys", default="keys")
@@ -129,6 +136,8 @@ def main() -> None:
     elif a.op == "rotate-agent":
         out = rotate_agent(g, UserDevice.load(keys / "user_device/ku_sk.hex"),
                            SidecarClient(a.agent_sidecar), r)
+    elif a.op == "renew":
+        out = renew(g, UserDevice.load(keys / "user_device/ku_sk.hex"))
     elif a.op == "recover-device":
         out = recover_device(g, r, UserDevice.load(a.new_key))
     else:

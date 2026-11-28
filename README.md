@@ -10,7 +10,13 @@ controls, and need no changes.
   (G stops co-signing) — no status lists, no verifier cooperation. A leaked agent share is
   made useless by moving custody to a fresh A instance (share repair + proactive refresh)
   while Y, the DID document and every verifier stay untouched. A lost user device is
-  replaced on R's authority behind a cancellable time lock.
+  replaced on R's authority behind a cancellable time lock. The identity is issued to the
+  user's device for a limited period (`valid_until` in the DID document) and lapses unless
+  the device renews it — enforced by G and, from the cached document, by every verifier.
+- **Mutual agent-to-agent authentication.** Merchants authenticate the agent by its
+  signature under Y; the agent authenticates merchants by a challenge-response proof under
+  the key in the merchant's own did:web document. Unauthenticated replies are dropped
+  before the LLM sees them, and order results are signed (non-repudiable receipts).
 - **Privacy by default, accountability on dispute.** Counterparties never see the user's
   intent. G's log is a Merkle tree whose root is published; verifiers may demand a receipt
   that the user's guard logged a signature; in a dispute the user discloses one
@@ -28,9 +34,10 @@ Requirements: Linux/macOS, Rust stable (`rustup`), [`uv`](https://docs.astral.sh
 ```bash
 uv sync                 # Python deps (.venv)
 make keys               # FROST 2-of-3 shares (A, G, R) + group key Y, user-device key K_U
-make test               # Rust + Python tests (66)
+make test               # Rust + Python tests (72)
 make up                 # start every trust domain as a local process (ports below)
-make demo               # NLIP scenario incl. agent compromise -> rotation, freeze, dispute (~1 s)
+make demo               # NLIP scenario: injection, look-alike merchant, agent compromise ->
+                        # rotation, freeze, renewal, dispute (~1 s)
 make eval               # attacks, revocation exposure, recovery, accountability, latency
 make down
 ```
@@ -51,7 +58,8 @@ is the point — the identity Y does not.
 | guard-sidecar | 8101 | ″ | FROST key package G |
 | agent_signer (A) | 8200 | agent platform | nothing (coordinates) |
 | agent-sidecar | 8201 | ″ | FROST key package A |
-| airline / hotel / evil merchant | 8301–8303 | counterparties | replay caches (embedded verifier) |
+| airline / hotel / evil merchant | 8301–8303 | counterparties | own did:web key, replay cache (embedded verifier) |
+| look-alike "Example Air" | 8304 | attacker | its own key, claims to be did:web:air.example |
 | user device (CLI) | — | user's device | K_U private key |
 
 `keys/offline/key_package_R.json` is never loaded by any service.
@@ -64,6 +72,7 @@ make up
 .venv/bin/python -m user_device.cli approve http://localhost:8100/approve/<id>
 .venv/bin/python -m user_device.cli freeze        # instant kill switch; `unfreeze` to undo
 .venv/bin/python -m recovery.ceremony refresh      # proactive share rotation, Y unchanged
+.venv/bin/python -m recovery.ceremony renew        # extend the identity's validity (K_U only)
 .venv/bin/python -m recovery.ceremony revoke --reason "..."   # retire the identity (final)
 open http://localhost:8100/.well-known/did.json   # Y, status and the log checkpoint
 ```
@@ -94,7 +103,9 @@ implementation made decisions the spec left open.
   (share-bound proofs), but the transport is plain loopback HTTP (no TLS), and ceremony
   material carried by the recovery tool is not encrypted to its recipient.
 - K_U is a software Ed25519 key; deployment would hold it in a passkey / secure element.
-- `did:web:localhost%3A8100` resolves over http; production did:web is https-only.
+- `did:web:localhost%3A8100` resolves over http; production did:web is https-only. Merchant
+  DIDs (`did:web:air.example`, ...) are mapped to their local ports by a fixed table that
+  stands in for DNS + TLS.
 - The audit chain's monotonic counter is a file on the same disk (stand-in for a TPM counter).
 - The "hijacked LLM" is a scripted attacker calling `request_action`; the user is simulated.
 

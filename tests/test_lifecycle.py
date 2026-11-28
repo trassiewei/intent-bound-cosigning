@@ -312,3 +312,59 @@ def test_device_renders_from_signed_bytes(fresh):
     assert res["status"] == "denied"   # ...is not able to: the device refuses
     assert seen["counterparty_id"] == "did:web:evil.example"
     assert any("disagrees" in w for w in seen["warnings"])
+
+
+# ---------------------------------------------------------------- expiry
+
+
+def test_identity_expires_unless_renewed(sidecars, keydir):
+    """Issuance binds the identity to the device for a limited period. Without renewal it
+    lapses at the signer AND verifiers reject it from the cached document alone."""
+    s = System(sidecars, policy={**LENIENT, "lifecycle": {"identity_validity_seconds": 3600}},
+               max_count=10)
+    v = s.verifiers[AIR]
+    doc = s.guard.get("/.well-known/did.json").json()["ibtc"]
+    assert doc["valid_until"] == int(s.clock()) + 3600 and doc["status"] == "active"
+    sm = sign(s, "before")["signed_message"]
+    assert v.verify(dict(sm), AIR).ok
+    s.clock.advance(3600 - 100)
+    presigned = sign(s, "late")["signed_message"]        # exp is after valid_until
+    s.clock.advance(101)
+    assert sign(s, "after")["reason"] == "expired_identity"          # signer side
+    assert s.guard.get("/.well-known/did.json").json()["ibtc"]["status"] == "expired"
+    assert v.verify(presigned, AIR).code == "identity_expired"        # verifier side
+    # Only the user's device renews; R alone cannot keep an identity alive.
+    r = OfflineShare(keydir / "offline/key_package_R.json", keydir / "offline/pubkey_package.json")
+    body = ceremony.r_signed(r, ceremony._cmd("renew", s.clock))
+    assert s.guard.post("/v1/lifecycle/renew", json=body).status_code == 403
+    out = ceremony.renew(s.guard, s.device, valid_until=int(s.clock()) + 10**9, clock=s.clock)
+    assert out["valid_until"] == int(s.clock()) + 3600                # capped
+    assert sign(s, "renewed")["status"] == "signed"
+    s.clock.advance(1)
+    assert v.verify(sign(s, "renewed2")["signed_message"], AIR).ok    # V sees the renewal
+    # Revocation stays final
+    ceremony.revoke(s.guard, "done", dev=s.device, clock=s.clock)
+    r = s.guard.post("/v1/lifecycle/renew",
+                     json=ceremony.user_signed(s.device, ceremony._cmd("renew", s.clock)))
+    assert r.json()["reason"] == "revoked"
+
+
+def test_expiry_survives_restart(tmp_path, sidecars):
+    from fastapi.testclient import TestClient
+
+    from guard.app import GuardConfig, create_app
+    from tests.conftest import FakeClock
+    clock = FakeClock()
+    pol = {"lifecycle": {"identity_validity_seconds": 3600}}
+
+    def guard():
+        cfg = GuardConfig(clock=clock, audit_path=tmp_path / "audit.jsonl",
+                          counter_path=tmp_path / "ctr")
+        cfg.policy["lifecycle"] = {**cfg.policy["lifecycle"], **pol["lifecycle"]}
+        from ibtc_common.sidecar import SidecarClient
+        return TestClient(create_app(cfg, sidecar=SidecarClient(sidecars[1].url)))
+    dev = UserDevice.generate()
+    g = guard()
+    g.post("/v1/device", json={"pubkey_hex": dev.pubkey.hex()})
+    ceremony.renew(g, dev, valid_until=int(clock()) + 1800, clock=clock)
+    assert guard().get("/v1/status").json()["valid_until"] == int(clock()) + 1800

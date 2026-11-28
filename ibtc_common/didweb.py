@@ -32,7 +32,8 @@ def did_to_url(did: str) -> str:
     return f"{scheme}://{host}/{suffix}"
 
 
-def did_document(did: str, y: bytes, status: str = "active") -> dict:
+def did_document(did: str, y: bytes, status: str = "active",
+                 valid_until: int | None = None) -> dict:
     vm = f"{did}#ibtc-{key_id(y)[:16]}"
     return {
         "@context": ["https://www.w3.org/ns/did/v1", "https://w3id.org/security/suites/jws-2020/v1"],
@@ -44,20 +45,36 @@ def did_document(did: str, y: bytes, status: str = "active") -> dict:
             "publicKeyJwk": {"kty": "OKP", "crv": "Ed25519", "x": _b64u(y)},
         }],
         "assertionMethod": [vm],
-        "ibtc": {"key_id": key_id(y), "status": status},
+        "ibtc": {"key_id": key_id(y), "status": status,
+                 **({"valid_until": valid_until} if valid_until is not None else {})},
     }
+
+
+def party_document(did: str, pk: bytes) -> dict:
+    """DID document of a counterparty (merchant): one Ed25519 authentication key."""
+    vm = f"{did}#auth-{key_id(pk)[:16]}"
+    return {"@context": ["https://www.w3.org/ns/did/v1"], "id": did,
+            "verificationMethod": [{"id": vm, "type": "JsonWebKey2020", "controller": did,
+                                    "publicKeyJwk": {"kty": "OKP", "crv": "Ed25519",
+                                                     "x": _b64u(pk)}}],
+            "authentication": [vm]}
+
+
+def document_valid_until(doc: dict) -> int | None:
+    v = doc.get("ibtc", {}).get("valid_until")
+    return v if isinstance(v, int) else None
 
 
 def document_status(doc: dict) -> str:
     return doc.get("ibtc", {}).get("status", "active")
 
 
-def keys_from_document(doc: dict, did: str) -> dict[str, bytes]:
+def keys_from_document(doc: dict, did: str, relation: str = "assertionMethod") -> dict[str, bytes]:
     """Return {key_id: Y} for the Ed25519 assertion keys in a DID document (any status;
     callers check `document_status`)."""
     if doc.get("id") != did:
         raise ValueError("DID document id mismatch")
-    assertion = set(doc.get("assertionMethod", []))
+    assertion = set(doc.get(relation, []))
     out = {}
     for vm in doc.get("verificationMethod", []):
         jwk = vm.get("publicKeyJwk", {})

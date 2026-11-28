@@ -115,6 +115,7 @@ class GuardState:
         self.ceremony: dict | None = None          # open lifecycle ceremony
         self.pending_device: dict | None = None    # time-locked K_U recovery
         self.shares: dict[str, bytes] = {}         # public verifying shares (A, G, R)
+        self.valid_until: int | None = None        # identity expiry (renewed by K_U)
 
 
 def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = None) -> FastAPI:
@@ -129,10 +130,14 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
     engine = PolicyEngine(cfg.policy, cfg.payees, kid)
     ttl = cfg.policy.get("g_session_ttl_seconds", 60)
     audit = AuditLog(cfg.audit_path, cfg.counter_path)
+    lc = cfg.policy.get("lifecycle", {})
+    validity = int(lc.get("identity_validity_seconds", 90 * 86400))
     try:
         _replay(st, audit.load())
     except AuditError as e:   # tampered or rolled-back state: fail closed
         st.frozen, st.frozen_reason = True, f"audit: {e}"
+    if st.valid_until is None and st.ku_pub is not None:   # log predates expiry support
+        st.valid_until = int(cfg.clock()) + validity
 
     app = FastAPI(title="IBTC Guard")
     app.state.guard = st
@@ -170,10 +175,19 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
         st.frozen, st.frozen_reason = True, reason
         log({"t": "freeze", "reason": reason})
 
+    def identity_status() -> str:
+        if st.revoked:
+            return "revoked"
+        if st.valid_until is not None and now() >= st.valid_until:
+            return "expired"
+        return "active"
+
     def blocked() -> str | None:
         """Signer-side lifecycle state: if set, G co-signs nothing (no verifier involved)."""
         if st.revoked:
             return "revoked"
+        if identity_status() == "expired":
+            return "expired_identity"   # lapses on its own unless the user renews
         if st.ceremony and st.ceremony["op"] == "rotate_agent":
             return FROZEN          # A is being replaced: nothing signs until it is done
         if st.frozen:
@@ -231,7 +245,7 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
 
     @app.get("/.well-known/did.json")
     def did_json():
-        doc = did_document(cfg.did, y, status="revoked" if st.revoked else "active")
+        doc = did_document(cfg.did, y, status=identity_status(), valid_until=st.valid_until)
         doc["ibtc"]["checkpoint"] = audit.checkpoint()   # Merkle root only: reveals nothing
         return doc
 
@@ -273,7 +287,8 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
     @app.get("/v1/status")
     def status():
         return {"frozen": st.frozen, "frozen_reason": st.frozen_reason,
-                "revoked": st.revoked, "ceremony": (st.ceremony or {}).get("op"),
+                "revoked": st.revoked, "identity": identity_status(),
+                "valid_until": st.valid_until, "ceremony": (st.ceremony or {}).get("op"),
                 "pending_device": bool(st.pending_device),
                 "audit_seq": len(audit.entries), "audit_head": audit.head}
 
@@ -286,8 +301,9 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
             if st.ku_pub is not None and st.ku_pub != pk:
                 raise HTTPException(409, "device_already_registered")
             if st.ku_pub is None:
-                st.ku_pub = pk
-                log({"t": "device", "pubkey": pk.hex()})
+                # Issuance: the identity is bound to this device for a limited period.
+                st.ku_pub, st.valid_until = pk, now() + validity
+                log({"t": "device", "pubkey": pk.hex(), "valid_until": st.valid_until})
         return {"ok": True}
 
     # ------------------------------------------------------------ intents
@@ -574,7 +590,7 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
     from .lifecycle import register as register_lifecycle
     register_lifecycle(app, SimpleNamespace(
         st=st, sc=sc, cfg=cfg, log=log, now=now, verify_user_cmd=verify_user_cmd,
-        apply_pending_device=apply_pending_device))
+        apply_pending_device=apply_pending_device, validity=validity))
     return app
 
 
@@ -600,6 +616,9 @@ def _replay(st: GuardState, events: list[dict]) -> None:
         t = ev.get("t")
         if t == "device":
             st.ku_pub = bytes.fromhex(ev["pubkey"])
+            st.valid_until = ev.get("valid_until")
+        elif t == "renewed":
+            st.valid_until = ev["valid_until"]
         elif t == "intent":
             st.intents[ev["intent_id"]] = Intent(ev["intent_id"], ev["allowed"],
                                                  ev["window"]["nbf"], ev["window"]["exp"])

@@ -21,7 +21,13 @@ import httpx
 from nacl.exceptions import BadSignatureError
 from nacl.signing import VerifyKey
 
-from ibtc_common.didweb import DidWebResolver, document_status, keys_from_document, origin
+from ibtc_common.didweb import (
+    DidWebResolver,
+    document_status,
+    document_valid_until,
+    keys_from_document,
+    origin,
+)
 from ibtc_common.jcs import CanonError, check
 from ibtc_common.merkle import entry_hash, verify_inclusion
 from ibtc_common.messages import signing_bytes
@@ -29,7 +35,7 @@ from ibtc_common.schema import SchemaError, validate_message
 
 CLOCK_SKEW = 30
 CODES = ("bad_sig", "wrong_verifier", "expired", "replay", "unknown_key",
-         "tier_required", "schema_invalid", "revoked", "no_receipt")
+         "tier_required", "schema_invalid", "revoked", "identity_expired", "no_receipt")
 KEY_TTL = 60   # seconds a resolved DID document is trusted before re-fetching
 
 
@@ -66,6 +72,8 @@ class Verifier:
         self._key_did: dict[str, str] = {}
         self._keys: dict[str, bytes] = {}
         self._revoked: set[str] = set()
+        self._expired: set[str] = set()
+        self._valid_until: dict[str, int] = {}
         self._fetched_at: float | None = None
         self._replay: dict[tuple[str, str], int] = {}
         self._lock = threading.Lock()
@@ -73,19 +81,28 @@ class Verifier:
     def refresh_keys(self) -> None:
         keys: dict[str, bytes] = {}
         revoked: set[str] = set(self._revoked)   # revocation is permanent once seen
+        expired: set[str] = set()                # expiry is not: the user may renew
         for did in self.trusted_dids:
             try:
                 doc = self.resolver.resolve(did)
                 ks = keys_from_document(doc, did)
             except (httpx.HTTPError, ValueError, KeyError, TypeError):
                 continue  # unreachable/invalid DID doc contributes no keys (fail closed)
+            vu = document_valid_until(doc)
             for k in ks:
                 self._key_did[k] = did
-            if document_status(doc) == "active":
+                if vu is not None:
+                    self._valid_until[k] = vu
+                else:
+                    self._valid_until.pop(k, None)
+            status = document_status(doc)
+            if status == "active":
                 keys.update(ks)
+            elif status == "expired":
+                expired.update(ks)
             else:
                 revoked.update(ks)
-        self._keys, self._revoked = keys, revoked
+        self._keys, self._revoked, self._expired = keys, revoked, expired
         self._fetched_at = self.clock()
 
     def _key(self, kid: str) -> bytes | None:
@@ -105,9 +122,11 @@ class Verifier:
         except (CanonError, SchemaError, binascii.Error, ValueError):
             return _err("schema_invalid")
         y = self._key(signed_message["key_id"])
+        kid = signed_message["key_id"]
         if y is None:
-            return _err("revoked" if signed_message["key_id"] in self._revoked
-                        else "unknown_key")
+            if kid in self._revoked:
+                return _err("revoked")
+            return _err("identity_expired" if kid in self._expired else "unknown_key")
         try:
             VerifyKey(y).verify(msg, sig)  # standard Ed25519
         except (BadSignatureError, ValueError):
@@ -115,6 +134,11 @@ class Verifier:
         if signed_message["verifier_id"] != expected_verifier_id:
             return _err("wrong_verifier")
         now = int(self.clock())
+        # Expiry is enforced locally from the cached document: no fetch, no G needed.
+        if kid in self._valid_until and now >= self._valid_until[kid]:
+            self.refresh_keys()                  # the user may have renewed meanwhile
+            if kid not in self._keys or now >= self._valid_until.get(kid, now + 1):
+                return _err("identity_expired")
         if not (signed_message["iat"] - self.skew <= now <= signed_message["exp"] + self.skew):
             return _err("expired")
         if require_tier is not None and signed_message.get("tier") != require_tier:

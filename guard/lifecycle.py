@@ -11,6 +11,9 @@ verifier stay untouched:
                       attacker never sees a refresh delta
   device recovery     a lost K_U is replaced on R's authority after a time lock, during
                       which the old K_U can cancel
+  expiry / renew      the identity lapses on its own (DID document `valid_until`) unless
+                      the user's device renews it: a dead-man switch that bounds exposure
+                      even if nobody notices a compromise
   revoke              the identity itself is retired; G never co-signs again and the
                       DID document says so
 
@@ -235,6 +238,29 @@ def register(app: FastAPI, ctx: Any) -> None:
             st.pending_device = None
             log({"t": "device_recovery_cancelled"})
             return {"ok": True}
+
+    # ------------------------------------------------------------ expiry
+
+    @app.post("/v1/lifecycle/renew")
+    async def renew_http(request: Request):
+        return await run_in_threadpool(renew, await body_of(request))
+
+    def renew(body: dict):
+        """Extend the identity's validity (also after it lapsed). Only the user's device:
+        R alone cannot keep an identity alive, so a stolen R plus a lost device ends in
+        expiry. Never beyond now + identity_validity_seconds; revocation stays final."""
+        with st.lock:
+            if st.revoked:
+                return err("revoked")
+            cmd, who = ctx.verify_user_cmd(body, ("renew",))
+            if cmd is None:
+                return who
+            want = cmd.get("valid_until", now() + ctx.validity)
+            if not isinstance(want, int) or want <= now():
+                return err("bad_validity", 400)
+            st.valid_until = min(want, now() + ctx.validity)
+            log({"t": "renewed", "valid_until": st.valid_until})
+            return {"ok": True, "valid_until": st.valid_until}
 
     # ------------------------------------------------------------ revocation
 
