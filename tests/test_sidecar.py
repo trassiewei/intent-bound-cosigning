@@ -1,4 +1,4 @@
-"""M1: sidecar tests (also SP1: FROST output verifies under standard Ed25519/PyNaCl)."""
+"""Sidecar tests, incl. that FROST output verifies under standard Ed25519 (PyNaCl)."""
 import hashlib
 import os
 from pathlib import Path
@@ -38,7 +38,7 @@ def test_two_of_three_sign_verifies(clients):
         msg = MSG + str(i).encode()
         sig = cosign(a, g, msg)
         assert len(sig) == 64
-        VerifyKey(y).verify(msg, sig)  # standard Ed25519 (libsodium) -- SP1
+        VerifyKey(y).verify(msg, sig)  # standard Ed25519 (libsodium)
         with pytest.raises(BadSignatureError):
             VerifyKey(y).verify(msg + b"x", sig)
 

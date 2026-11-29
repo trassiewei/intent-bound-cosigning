@@ -2,7 +2,7 @@
 
 Focus area 2 (agent identity and authentication). 5-page ACM two-column report; section
 budget follows the judging weights. Numbers from `results/` (seed 2026). [Brackets] = the
-author's decision. Related work and sources: `docs/TRACK2_AUDIT.md`.
+author's decision. Related work and sources: `docs/RELATED_WORK.md`, BibTeX in `docs/refs.bib`.
 
 ## Contributions (put in the introduction)
 
@@ -54,8 +54,7 @@ and agent-to-agent authentication, and explicit privacy/accountability trade-off
 ## 2 NLIP ecosystem use case (20%)
 
 Travel agent ↔ airline / hotel / malicious merchant over NLIP (`nlip_server` apps;
-signed actions as structured sub-message `ibtc-signed-action/1`, JCS-stable across NLIP —
-SP3). `make demo` walks through: user-signed intent → auto-tier purchase → device-approved
+signed actions as structured sub-message `ibtc-signed-action/1`, JCS-stable across NLIP). `make demo` walks through: user-signed intent → auto-tier purchase → device-approved
 booking → injected payment blocked → **look-alike "Example Air" fails mutual
 authentication** → replay rejected → **A's share leaks: new A instance,
 same identity, stolen share refused by G** → **freeze takes effect at the signer; device renews the identity** →
@@ -120,7 +119,7 @@ agent's signing material tries one new signature per second for 2 h after revoca
 | **Ours (any verifier policy)** | **0** | **0 s** (already-issued signatures expire ≤ 300 s) |
 
 **E2 compromise recovery** (`recovery.csv`): proactive refresh p50 42 ms; replacing a
-compromised A (repair + refresh) p50 60 ms; identity unchanged; verifier actions 0; the
+compromised A (repair + refresh) p50 75 ms; identity unchanged; verifier actions 0; the
 stolen share cannot authenticate to G afterwards. Re-keying a platform-held key changes
 the key verifiers must fetch and leaves the old key usable until each refreshes (E1).
 
@@ -138,12 +137,12 @@ B4 reveals the cap in 1 quote; Ours median error $211.50 (2 quotes).
 
 **E4b pairwise identities** (`pairwise.csv`, 20 merchants, in-process G): merchant pairs
 sharing any identifier they observe (key, DID, verifying shares, checkpoint root/sig):
-root identity 190/190, pairwise 0/190. Co-signing p50 6.8 ms vs 6.5 ms (first contact
-8.6 vs 8.1 ms: one extra identity call); DID document 1,086 vs 980 B; strict verification
-on the pairwise log p50 5.1 ms; link proof 1.5 KB, verify 75 µs; dispute on a pairwise
+root identity 190/190, pairwise 0/190. Co-signing p50 6.7 ms vs 6.6 ms (first contact
+8.7 vs 8.4 ms: one extra identity call); DID document 1,086 vs 980 B; strict verification
+on the pairwise log p50 5.0 ms; link proof 1.5 KB, verify 77 µs; dispute on a pairwise
 signature → authorized_by_intent; 20 identities, 1 refresh ceremony.
 
-**E5 overhead**: co-signing p50 15.4 ms end-to-end with A↔G over mutual TLS 1.3 (incl.
+**E5 overhead**: co-signing p50 16.1 ms end-to-end with A↔G over mutual TLS 1.3 (incl.
 share-bound auth) vs 0.02 ms local; signed message 503 B
 (unchanged); merchant reply proof 329 B, verify 0.04 ms.
 

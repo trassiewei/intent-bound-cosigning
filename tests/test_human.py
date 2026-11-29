@@ -1,4 +1,4 @@
-"""M4: P1 (device-signed intents) and P3 (human tier via user-device signature)."""
+"""Device-signed intents and the human tier (approval by user-device signature)."""
 import base64
 import copy
 

@@ -4,7 +4,7 @@ PY      := .venv/bin/python
 SIDECAR := sidecar/target/release/sidecar
 KEYS    := keys
 
-.PHONY: sidecar keys keys-force up down smoke demo eval test test-rust test-py lint clean
+.PHONY: sidecar keys keys-force up down demo eval test test-rust test-py lint clean
 
 $(SIDECAR): $(wildcard sidecar/src/*.rs) sidecar/Cargo.toml
 	cd sidecar && cargo build --release
@@ -41,9 +41,6 @@ lint:
 
 clean:
 	cd sidecar && cargo clean
-
-smoke:
-	$(PY) -m scripts.smoke_p2
 
 demo: up
 	$(PY) -m scripts.demo

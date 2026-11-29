@@ -1,4 +1,4 @@
-"""NLIP carriage for IBTC objects (SPEC 「NLIP 承载」, SP3).
+"""NLIP carriage for IBTC objects (SPEC 「NLIP 承载」).
 
 Signed actions travel as a structured sub-message with subformat `ibtc-signed-action/1`.
 Offers and quote requests use `ibtc-offer/1` and `ibtc-quote-request/1`.

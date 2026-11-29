@@ -1,4 +1,4 @@
-"""M2: P2 end-to-end (auto tier) and V-side checks."""
+"""End-to-end co-signing (auto tier) and V-side checks."""
 import pytest
 from fastapi.testclient import TestClient
 

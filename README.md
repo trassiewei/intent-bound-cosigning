@@ -48,14 +48,16 @@ make keys               # FROST 2-of-3 shares (A, G, R) + group key Y, user-devi
 make test               # Rust + Python tests (95)
 make up                 # start every trust domain as a local process (ports below)
 make demo               # NLIP scenario: injection, look-alike merchant, agent compromise ->
-                        # rotation, freeze, renewal, dispute (~1 s)
-make eval               # attacks, revocation exposure, recovery, accountability, latency
+                        # rotation, freeze, renewal, dispute, pairwise identities (~1 s)
+make eval               # attacks, revocation exposure, recovery, accountability, pairwise,
+                        # latency
 make down
 ```
 
 `make eval` takes about 2 minutes and writes to `results/`: `revocation.csv` and
 `fig_revocation` (forged signatures accepted after revocation), `recovery.csv` (rotation
-ceremonies), `accountability.csv` (receipts, disputes, out-of-log signatures),
+ceremonies), `accountability.csv` (receipts, disputes, out-of-log signatures, fork
+detection), `pairwise.csv` (cross-merchant linkability, link proofs),
 `attacks.csv` and `fig_attacks` (9 attacks x 100 trials x B1/B3/B4/Ours), `probing.csv`,
 `latency*.csv`, `size.csv` and `fig_latency`. It uses its own fresh keys and ports and does
 not need `make up`. The committed `results/` are from seed 2026.
@@ -102,8 +104,7 @@ user_device/    K_U: signs intent envelopes, approvals, freeze commands
 verifier/       V library: PyNaCl verify + replay cache + did:web key pinning
 agents/         NLIP merchants (nlip_server apps) and the scripted travel agent
 baselines/      B1, B3, B4 and Ours behind one Signer interface
-eval/           attacks, budget probing, latency, plots
-spikes/         SP1 / SP3 results
+eval/           attacks, budget probing, revocation, recovery, accountability, pairwise, latency
 ```
 
 See `SPEC.md` for the design and `docs/IMPLEMENTATION_NOTES.md` for where the

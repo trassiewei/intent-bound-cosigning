@@ -1,4 +1,4 @@
-"""M3: policy engine, did:web key pinning, audit chain."""
+"""Policy engine, did:web key pinning, audit chain."""
 import concurrent.futures as cf
 
 import pytest

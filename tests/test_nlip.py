@@ -1,4 +1,4 @@
-"""M5: the NLIP scenario in-process (merchants are real nlip_server apps)."""
+"""The NLIP scenario in-process (merchants are real nlip_server apps)."""
 from fastapi.testclient import TestClient
 
 from agents.merchant import airline_merchant, evil_merchant, make_app

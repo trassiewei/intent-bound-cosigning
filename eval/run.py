@@ -95,7 +95,7 @@ def main() -> None:
         rows_e2 = lifecycle.recovery_cost(d / "keys", d / "work")
     write("recovery.csv", rows_e2)
     for r in rows_e2:
-        print(f"  recovery {r['scheme']:16} {r['operation']:42} p50 {r['p50_ms']} ms  "
+        print(f"  recovery {r['scheme']:16} {r['operation']:42} p50 {r['p50_ms'] or 'n/a'} ms  "
               f"identity_changed={r['identity_changed']}")
 
     plots.attacks([r for r in rows if r["scheme"] in plots.SCHEMES], RESULTS / "fig_attacks")

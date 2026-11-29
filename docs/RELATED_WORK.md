@@ -1,8 +1,7 @@
 # 相关工作（按贡献点组织，写报告 Related Work 节用）
 
 2026-11-29 检索并核对。✅ = 已核对出处（标题/作者/会议/ID）；⚠ = 只看了摘要或二手来源，引用前读原文。
-BibTeX 见 `docs/refs.bib`。`docs/TRACK2_AUDIT.md` 里的产业/标准背景（WIMSE、A2A、Visa TAP、
-Verifiable Intent 等）仍有效，这里不重复。
+BibTeX 见 `docs/refs.bib`。
 
 ## 0 一句话定位（报告里可直接用）
 
@@ -58,6 +57,26 @@ Verifiable Intent 等）仍有效，这里不重复。
 | ✅ BISON (arXiv 2406.01518)、OrionLink (arXiv 2610.41323) | 按服务的盲/不经意化名（OPRF） | 登录化名，不是签名身份，无生命周期 |
 | ✅ arXiv 2506.02027 | 立场：每个服务一个不可关联标识符 | 支撑动机 |
 | ✅ Dangol, arXiv 2606.07150 (2026) | A2A/MCP 通信图元数据泄露任务类别（6× 随机），新鲜标识符不够 | **引用为我们的局限**：派生身份只解决密钥/日志层关联，不解决元数据 |
+
+## 3b 标准与产业背景（问题节用；2026-11-27 检索，未逐篇重读）
+
+- IETF：`draft-ietf-wimse-aims`（WIMSE 已采纳，agent 即 workload）、`draft-klrc-aiagent-auth`、
+  `draft-pandey-agent-identity`、`draft-singla-agent-identity-protocol`。共识是 agent 身份 =
+  workload 身份 + OAuth 委派，**都假设 agent 持有自己的密钥**——正是我们挑战的假设。
+- OpenID Foundation《Identity Management for Agentic AI》（arXiv 2510.25819）：点名递归委派与跨域信任
+  缺乏机制；未谈撤销。
+- A2A 签名 agent card（JWS）：只证明完整性不证明身份，无撤销机制。
+- Visa Trusted Agent Protocol / Mastercard Agent Pay：Web Bot Auth（RFC 9421）+ 中心化密钥目录；
+  Mastercard Verifiable Intent（2026-03）把意图做成选择性披露凭证——意图仍交给对手方。
+- 透明日志草案：`draft-maintainer-1f916-agent-record`（agent 的 bind/rotate/revoke 入日志）、
+  `draft-hood-agtp-log`（SCITT 回执）。没有一个与门限联签结合。
+- 来源链接：https://datatracker.ietf.org/doc/html/draft-ietf-wimse-aims-00 ·
+  https://datatracker.ietf.org/doc/html/draft-klrc-aiagent-auth-03 ·
+  https://datatracker.ietf.org/doc/draft-pandey-agent-identity/ · https://arxiv.org/abs/2510.25819 ·
+  https://developer.visa.com/capabilities/trusted-agent-protocol/trusted-agent-protocol-specifications ·
+  https://www.mastercard.com/global/en/news-and-trends/stories/2026/verifiable-intent.html ·
+  https://datatracker.ietf.org/doc/html/draft-maintainer-1f916-agent-record-01 ·
+  https://datatracker.ietf.org/doc/html/draft-hood-agtp-log-02
 
 ## 4 LLM agent 安全背景（问题节）
 
