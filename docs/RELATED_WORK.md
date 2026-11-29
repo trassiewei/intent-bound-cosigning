@@ -129,7 +129,7 @@ Das BIP32 门限钱包、TAPS、策略签名——见文末「需要你提供的
 
 ## 需要你提供的 PDF（我这边被拦）
 
-放进 `~/hack/ibtc/papers/`（已 gitignore 前确认）告诉我即可：
+放进 `~/hack/ibtc/papers/`（已加入 .gitignore，不会提交）告诉我即可：
 1. **Morita 等 RKA**：https://eprint.iacr.org/2015/1135 ——决定派生身份安全论证能写多强（最重要）
 2. **Das 等 BIP32 门限钱包**：https://eprint.iacr.org/2023/312 ——派生身份的直接先例
 3. **TAPS**：https://eprint.iacr.org/2022/1636
