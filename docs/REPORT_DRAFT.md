@@ -25,11 +25,11 @@ author's decision. Related work and sources: `docs/TRACK2_AUDIT.md`.
    did:web document and transparency log, so colluding counterparties find no common
    identifier; the user (or a dispute) links one identity to Y with a proof checkable as
    Y_c − Y = t_c·B. Refresh, repair, expiry and revocation of Y apply to every derived
-   identity at once; each can also be revoked alone. [Related work to cite and position
-   against: BIP32 / threshold HD derivation in MPC wallets (derivation without lifecycle or
-   per-identity transparency), pairwise DIDs (did:peer; independent keys, so N lifecycles),
-   group signatures / TAPS (Boneh–Komlo, CRYPTO'22: private accountability but non-standard
-   signatures). Verify all citations.]
+   identity at once; each can also be revoked alone. [Position against: threshold
+   rerandomizable keys (Das et al. 2023, ECDSA; Re-Randomized FROST, Gouvea–Komlo 2024, per-signature
+   randomizers) — they give the key math but no per-identity lifecycle, transparency or
+   counterparty binding; pairwise DIDs (independent keys, N lifecycles); TAPS (private
+   accountability needs non-standard signatures). Security wording: see RELATED_WORK.md §5.3.]
 3. **Mutual agent-to-agent authentication over NLIP**: verifiers authenticate the agent
    by Y; the agent authenticates counterparties by challenge-response under their did:web
    keys before any reply reaches the LLM; order results become signed receipts.

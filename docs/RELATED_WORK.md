@@ -69,8 +69,8 @@ Verifiable Intent 等）仍有效，这里不重复。
 ## 4b 全文精读笔记（2026-11-29）
 
 读过全文或主要章节的：SEM、Nicolosi 2003、KITA（正文 §1–5；附录只看到摘要化内容）、KERI 草案
-（约 55%）、He 等 2607.23207（§1–3.1）。**读不到**（ePrint 拒绝抓取、IEICE 需订阅）：Morita RKA、
-Das BIP32 门限钱包、TAPS、策略签名——见文末「需要你提供的 PDF」。
+（约 55%）、He 等 2607.23207（§1–3.1）、Morita RKA（全文）、TAPS（§1–3）、Das BIP32 门限钱包（§1–3）；另查了
+`frost-rerandomized` 3.0.0 源码（我们的依赖树里就有）。
 
 **SEM（Boneh 等 2001）**
 - 用户半钥 + SEM 半钥（mRSA），SEM 查撤销表后对**任意哈希**出部分签名；验证方完全不改。撤销即时。
@@ -127,18 +127,66 @@ Das BIP32 门限钱包、TAPS、策略签名——见文末「需要你提供的
   验证，不依赖 G 的诚实。这一点要写进讨论，不能回避。
 - 他们的 agent 标识符全局稳定，接受 agent 级跨服务画像；我们的派生身份消除这一点——可直接引用作对比。
 
-## 需要你提供的 PDF（我这边被拦）
+**Morita, Schuldt, Matsuda, Hanaoka, Iwata（ePrint 2015/1135，ICISC 2015 全文版）——派生身份安全论证的依据**
+- 模型（§2.4）：Φ-EUF-CM-RKA。敌手**自适应地**选 (m_i, φ_i) 拿到 Sign(m_i, φ_i(sk))；Φ 可以是线性
+  x+Δ、仿射、d 次多项式。获胜条件：对**原始**公钥伪造一个从未在原始密钥下签过的消息
+  （在派生密钥下签过的消息也算新的——很强）。
+- 对普通 Schnorr 的攻击（§4.1）：查询 φ(x)=x−b 得到 (h', s')，输出 (h', s'+b·h') 就是原始密钥下的有效签名。
+  能成立正是因为挑战 h = H(m‖r) **不含公钥**。
+- 修补（§5.1）：挑战改为 h = H(m‖r‖ψ)，其中 ψ = g^x 由**实际使用的签名密钥重新计算**（不能直接用存储的 y）。
+  Theorem 3：在 ROM 与 d-SDL 下 Φ^poly(d)-EUF-CM-RKA 安全；推论：对仿射函数在**标准 DL** 下安全。
+  §1.3 原话："EdDSA … resemble our schemes … in the sense that one of the inputs to the hash function is
+  the verification key"（但未在 RKA 下分析 EdDSA）。
+- **对我们的含义**：我们在 Y_c 下签名时，FROST/Ed25519 的挑战用的就是由 x+t_c 对应的公钥 Y_c，
+  形状与 §5.1 一致；他们的敌手可以自选偏移，比我们（偏移随机且保密）更强。对单签名者 Schnorr，
+  "看到基钥与多个派生钥下的签名，仍不能在任何一个钥下伪造"可由 Theorem 3 推出（把目标钥当原始钥、
+  其余钥是它的已知偏移；按目标下标猜测损失 1/(N+1)）。
+- **没覆盖的**：(1) 门限（FROST）签名协议，Morita 只分析单签名者；(2) Ed25519 的具体编码与
+  SHA-512、clamping（FROST-Ed25519 不 clamp，按标量处理）；(3) 证明是 ROM、损失不紧。
+
+**Re-Randomized FROST（Gouvea & Komlo，ePrint 2024/436；`frost-rerandomized` crate）——门限上最近的先例**
+- 给 FROST 加上对群公钥与份额的重随机化（份额 + α、公钥 + α·G），在 ROM + AOMDL 下证明安全（与 FROST
+  本身相同假设）；用于 Zcash 让每笔支出签名不可关联。
+- 但它的用法是**每次签名一个新的随机数**：3.0.0 的 API 由协调者种子与本轮承诺哈希出 α，文档写明
+  "You MUST NOT reuse the randomized key package for more than one signing"。
+- **我们是持久的 α（每个对手方一个，跨多次签名复用）**——这超出了它的证明场景。报告里如实写：
+  单签名者情形由 Morita Theorem 3 覆盖，门限情形下"每次新鲜 α"由 Re-Randomized FROST 覆盖，
+  "门限 + 持久保密 α"没有现成证明，列为 future work。（实现上我们自己写了平移而没用该 crate，
+  正是因为它的 API 强制每轮派生 α。）
+
+**Das, Erwig, Faust, Lehwalder, Loss, Qu, Riahi（ePrint 2023/312）**
+- 提出原语 "threshold signature schemes with rerandomizable keys"：各方**非交互地**把份额重随机化，
+  结果仍是完整密钥的有效共享；基于 GG18 门限 ECDSA；安全概念沿用 Das 等 CCS'21 的 uf-cma-hrk1
+  （诚实重随机化）。BIP32 的不可关联性在"链码保密"下成立。主要技术贡献是用门限 VRF 做加固派生。
+- 明确说所选 GG18 "does not include advanced features like offline signing or proactive/adaptive
+  security"——**没有份额刷新**；也没有撤销、修复、过期、日志。
+- 对我们：门限 + 加法重随机化 + 不可关联 = 他们已有（ECDSA）。我们的新增在于：Schnorr/FROST；
+  派生身份作为 did:web 身份（各自文档、日志、检查点）；G 按对手方强制绑定；一次刷新覆盖全部；
+  单个撤销；用户可选择性地证明一条关联。另须引用 Fleischhacker 等 PKC 2016（"signatures with
+  re-randomizable keys" 原语，指出 Schnorr 满足其安全概念）和 Groth–Shoup Eurocrypt 2022。
+
+**TAPS（Boneh & Komlo，CRYPTO 2022，ePrint 2022/1636）**
+- 追踪的是"哪 t 个签名者参与了"（法定人数），不是"这笔签名是否获授权"；追踪钥 sk_t 由可信方持有。
+- 签名不是标准 Schnorr：Sigma 版签名 n+4 个群元素 + 2n+5 个标量；作者指出 TAPS 签名必须编码法定人数，
+  因此"至少 n 比特"——即**私有可追责性无法塞进标准签名里**。
+- 对我们：这正好支撑我们的取舍——签名保持标准 Ed25519，可追责性放到日志 + 选择性披露；追的是授权
+  （意图包络 / 设备批准），不是法定人数（我们的法定人数几乎总是 A+G）。
+
+## 需要你提供的 PDF（已收到 3 篇，已读）
 
 放进 `~/hack/ibtc/papers/`（已加入 .gitignore，不会提交）告诉我即可：
-1. **Morita 等 RKA**：https://eprint.iacr.org/2015/1135 ——决定派生身份安全论证能写多强（最重要）
-2. **Das 等 BIP32 门限钱包**：https://eprint.iacr.org/2023/312 ——派生身份的直接先例
-3. **TAPS**：https://eprint.iacr.org/2022/1636
-4. （可选）**Policy-Based Signatures**：https://eprint.iacr.org/2013/413
+1. ~~Morita 等 RKA（2015/1135）~~ 已读　2. ~~Das 等（2023/312）~~ 已读　3. ~~TAPS（2022/1636）~~ 已读
+4. （可选，仍未读）Policy-Based Signatures：https://eprint.iacr.org/2013/413 ——只作一句对比，不读也行
 
 ## 5 写报告时的措辞约束
 
 1. 不说"首次即时撤销 / 首次中介签名"（SEM 2001）；不说"首次签名方侧生命周期 / 验证方无需通知"（Nicolosi 2003 已明确提出）。
-2. 不说"首次门限派生钱包"（Das 2023）；说"首次把派生身份与共享生命周期、按身份透明日志结合"——检索未发现反例，但措辞用 "to our knowledge"。
-3. RKA 安全只说"Ed25519 hashes the public key into the challenge, the property under which
-   additively related keys are considered safe [Morita15; Bernstein15]"，并在 Limitations 说未给形式证明。
+2. 不说"首次门限派生/重随机化密钥"（Das 2023 是 ECDSA，Re-Randomized FROST 是 FROST）；说"首次把派生身份与共享生命周期、按身份透明日志结合"——检索未发现反例，但措辞用 "to our knowledge"。
+3. 派生身份的安全性这样写：
+   "Ed25519 hashes the signing key's public key into the challenge, exactly the modification Morita
+   et al. prove sufficient for Schnorr to resist adversarially chosen affine related-key attacks under
+   DL in the ROM [Morita15, Thm. 3]; our offsets are random and secret, a weaker adversary.
+   Re-Randomized FROST [GK24] proves the threshold analogue for per-signature randomizers; a proof for
+   FROST with persistent secret randomizers is future work."
+   不要说"proven secure"。
 4. TAPS、策略签名作为"密码学替代路线"，说明我们为标准验证方兼容性做的取舍。
