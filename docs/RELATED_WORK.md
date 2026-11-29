@@ -66,9 +66,78 @@ Verifiable Intent 等）仍有效，这里不重复。
 - ✅ ASU — Kodathala, Pollishetty, Cargill, arXiv 2610.21063（摘要写的是 passkey，不是 WebAuthn——报告里改用 "passkey"）
 - ✅ A-VIP — Louck, Dvir, Stulman, arXiv 2609.11757（摘要里没有 "selection" 一词，第三种攻击是"诱导换成更贵的商品"——引用时用他们的说法）
 
+## 4b 全文精读笔记（2026-11-29）
+
+读过全文或主要章节的：SEM、Nicolosi 2003、KITA（正文 §1–5；附录只看到摘要化内容）、KERI 草案
+（约 55%）、He 等 2607.23207（§1–3.1）。**读不到**（ePrint 拒绝抓取、IEICE 需订阅）：Morita RKA、
+Das BIP32 门限钱包、TAPS、策略签名——见文末「需要你提供的 PDF」。
+
+**SEM（Boneh 等 2001）**
+- 用户半钥 + SEM 半钥（mRSA），SEM 查撤销表后对**任意哈希**出部分签名；验证方完全不改。撤销即时。
+- 密钥由 CA 生成整钥再拆分（论文自认是密钥托管）；**没有**刷新、恢复、不换公钥地替换用户、过期、
+  审计日志；SEM 不看消息内容，无策略。作者明言不适用于全网（"not designed for the global Internet"）。
+- "Fine-grained control of security capabilities" 是**另一篇**期刊论文的标题，不在这篇里。
+- 报告写法：即时撤销与验证方零改动是 SEM 的贡献；我们加的是内容感知的意图策略、托管轮换
+  （刷新/修复，公钥不变）、离线恢复份额、第三方可验证的日志与争议。
+
+**Nicolosi, Krohn, Dodis, Mazières（NDSS 2003）——比预想更近，必须在引言就承认**
+- 2Schnorr：客户端 + 服务器两方 Schnorr，验证方看到普通 Schnorr 签名；服务器 "simply wants to log or
+  approve all signed messages"，并保留完整审计轨迹。
+- 主动刷新：客户端发随机 δ，x_c' = x_c − δ、x_s' = x_s + δ，公钥不变；证明了移动敌手下的安全
+  （两次攻破之间有一次诚实刷新）。
+- 原话（§2.3）："Involving the server on each signature also allows for immediate recovery from a
+  compromised password, without the need to notify all verifiers"；同一公钥登记在多个管理域。
+  → **"签名方侧生命周期、验证方不用通知"这个核心思想 2003 年已有**。
+- 它没有的：第三份离线恢复份额 / 份额修复（换掉被攻破的一方而不依赖它）；服务器只认两类消息
+  （登录、改钥），无用户签名的意图包络与累计预算；审计日志只给用户自己看，不可被第三方验证、
+  无检查点/一致性/分叉检测；无过期；同一公钥跨域 = 可关联（正好是派生身份要解决的）。
+  它的挑战是 e = H(m, r)，不含公钥。
+- 报告写法：把我们的贡献 1 表述为"把 Nicolosi 等的 server-assisted 生命周期推广到三方（含离线恢复与
+  修复）、加上意图策略和第三方可验证日志，用于 LLM agent 身份"，而不是"首次签名方侧生命周期"。
+
+**KITA（Zheng & Zhang，arXiv 2609.05901 v2）**
+- 角色：用户 U、提议者 P（agent）、n 个审查域（各含 LLM + 隔离签名器）、验证/执行方 V；门限 BLS，
+  原型 2-of-3；**提议者不持份额**；审查是 LLM 语义判断 + 对价格/收款方的确定性检查。
+- 轮换 = 换新钥、在 V 处注销旧钥（新身份）；无主动刷新（作者说需另行分析）；失去法定人数即暂停，
+  无恢复份额；预算是按策略/按请求，未见跨请求累计；审查者看到完整动作；审计靠各域日志与执行回执，
+  无公共透明日志。〔附录内容来自摘要化读取〕
+- 我们要在报告里**主动澄清**：我们的 A 是签名协调进程，LLM 进程不持任何份额（硬约束），
+  这与 KITA "keys out of LLM processes" 一致；差异在于 A 本身持份额，所以 A 被攻破时靠 G 的策略 +
+  rotate_agent 兜底。
+
+**KERI（draft-ssmith-keri-00，已过期的个人草案）**
+- 稳定的是标识符（AID），签名公钥随轮换改变；验证方必须拿到并验证完整的密钥事件日志（KEL）到签名时刻；
+  预轮换防止当前密钥泄露后的接管（"first seen wins"）；可"轮换到空集"放弃标识符；支持加权门限。
+- 对比：我们的 Y 本身不变，验证方只做 Ed25519；代价是——**若整个法定人数被盗，宽松验证方没有任何
+  信号**（KERI 的验证方能从 KEL 看到轮换）。我们的回答是严格验证方的回执 + 一致性检查
+  （日志外的签名被拒，E3：0/100）。这条要写进 Limitations。
+
+**He, Shan, Luo, Wang（arXiv 2607.23207，中国国家 agent 身份层，v1 发布前版本）**
+- 每个 agent 一对本地密钥 + 一个**全国统一、全局稳定**的人类可记标识符（CNNIC）；主体→化名映射在公安部
+  （MPS），化名→agent 公钥在国家信息中心（SIC），两家都被强制才可再识别；作者明言分离是
+  "institutional rather than cryptographic"，且"do not claim cryptographic novelty"。
+- §2.3 "accountability surface"：按会话/按调用/按消息留痕，越细越可关联——"within any one service,
+  the same agent identifier links all of that agent's VP-carrying calls"；撤销在下一次按调用验证时生效。
+- §2.4 把架构分成 user-sovereign（eIDAS 钱包）、state-escrow（本文）、cryptographic-threshold 三类，
+  并指出 user-sovereign 的问题："the user can choose to disclose nothing, which makes accountability
+  voluntary"。
+- 对比与**需要正面回应的批评**：我们属于"用户主权 + 密码学"一类。关联信息（t_c、注册记录）在用户自己的
+  G 里——用户不配合时，商家手里只有派生身份下的签名。我们的回答：(1) G 是第三方可审计的（检查点、
+  分叉检测），G 的运营方可以被依法强制，且被强制的披露会进入日志、留下痕迹；(2) 证据包可被仲裁方独立
+  验证，不依赖 G 的诚实。这一点要写进讨论，不能回避。
+- 他们的 agent 标识符全局稳定，接受 agent 级跨服务画像；我们的派生身份消除这一点——可直接引用作对比。
+
+## 需要你提供的 PDF（我这边被拦）
+
+放进 `~/hack/ibtc/papers/`（已 gitignore 前确认）告诉我即可：
+1. **Morita 等 RKA**：https://eprint.iacr.org/2015/1135 ——决定派生身份安全论证能写多强（最重要）
+2. **Das 等 BIP32 门限钱包**：https://eprint.iacr.org/2023/312 ——派生身份的直接先例
+3. **TAPS**：https://eprint.iacr.org/2022/1636
+4. （可选）**Policy-Based Signatures**：https://eprint.iacr.org/2013/413
+
 ## 5 写报告时的措辞约束
 
-1. 不说"首次即时撤销 / 首次中介签名"（SEM 2001）；不说"首次刷新份额做用户认证"（Nicolosi 2003）。
+1. 不说"首次即时撤销 / 首次中介签名"（SEM 2001）；不说"首次签名方侧生命周期 / 验证方无需通知"（Nicolosi 2003 已明确提出）。
 2. 不说"首次门限派生钱包"（Das 2023）；说"首次把派生身份与共享生命周期、按身份透明日志结合"——检索未发现反例，但措辞用 "to our knowledge"。
 3. RKA 安全只说"Ed25519 hashes the public key into the challenge, the property under which
    additively related keys are considered safe [Morita15; Bernstein15]"，并在 Limitations 说未给形式证明。
