@@ -5,7 +5,8 @@ the user's device, (3) prompt injection from an evil merchant blocked, (4) repla
 cross-verifier reuse rejected, (3b) a look-alike merchant fails mutual authentication,
 (5) A's share leaks: A is replaced, identity unchanged,
 stolen share useless, (6) freeze takes effect at the signer; expiry and renewal,
-(7) receipt + dispute.
+(7) receipt + dispute, (8) pairwise identities: unlinkable across merchants, linkable
+by the user, one lifecycle.
 """
 from __future__ import annotations
 
@@ -284,6 +285,9 @@ def main() -> int:
         if not ok:
             failures.append("scene7: consistency")
 
+    scene(8, "pairwise identities: one sharing, an unlinkable identity per merchant")
+    failures += pairwise_scene(dev)
+
     status = guard.get("/v1/status").json()
     print(f"\n{B}done in {time.time() - t0:.1f}s{X} · guard audit seq={status['audit_seq']} "
           f"head={status['audit_head'][:16]}… frozen={status['frozen']}")
@@ -292,6 +296,85 @@ def main() -> int:
         return 1
     print(f"{G}all scenes behaved as specified{X}")
     return 0
+
+
+def pairwise_scene(dev: UserDevice) -> list[str]:
+    """A guard in pairwise mode on the same live FROST sidecars (in-process, so the live
+    guard of scenes 0-7 keeps its root identity)."""
+    import hashlib
+
+    from fastapi.testclient import TestClient
+
+    from agent_signer.app import AgentConfig, AgentSigner
+    from arbiter.judge import judge
+    from guard.app import GuardConfig, create_app
+    from ibtc_common.didweb import keys_from_document
+    from ibtc_common.messages import signing_bytes
+    from ibtc_common.pairwise import verify_link
+    from ibtc_common.sidecar import SidecarClient
+    from recovery import ceremony
+    from verifier.lib import Verifier
+
+    fails = []
+    root = "did:web:localhost%3A8100"
+    cfg = GuardConfig()
+    cfg.policy["identity"] = {"pairwise": True}
+    pg = TestClient(create_app(cfg, sidecar=SidecarClient("http://127.0.0.1:8101")))
+    pg.post("/v1/device", json={"pubkey_hex": dev.pubkey.hex()})
+    now = int(time.time())
+    merchants = {"did:web:air.example": "Example Air", "did:web:hotel.example": "Example Hotel"}
+    pg.post("/v1/intents", json=dev.sign_envelope({
+        "intent_id": f"int-pw-{now}", "window": {"nbf": now - 60, "exp": now + 3600},
+        "allowed": [{"type": "payment", "payees": list(merchants),
+                     "max_total": {"value": 100000, "currency": "USD"}, "max_count": 10}]}))
+    agent = AgentSigner(AgentConfig(), sidecar=SidecarClient("http://127.0.0.1:8201"), guard=pg)
+    res = DidWebResolver(clients={root: pg})
+    signed, views = {}, {}
+    for did, name in merchants.items():
+        out = agent.request_action({"schema": "ibtc/payment@1", "type": "payment",
+                                    "payee": {"id": did, "verified_name": name},
+                                    "amount": {"value": 4200, "currency": "USD"},
+                                    "ref": f"pw-{did[8:11]}"}, did)
+        if out["status"] != "signed":
+            return [f"scene8: {out}"]
+        sm, sdid = out["signed_message"], out["signer_did"]
+        v = Verifier(did, [], resolver=res, require_receipt=True)
+        v.enroll(sdid)          # the merchant account is bound to this pairwise DID
+        ok = v.verify(dict(sm), did).ok
+        doc = res.resolve(sdid)
+        views[did] = {sm["key_id"], sdid, doc["ibtc"]["checkpoint"]["root"],
+                      *doc["ibtc"]["shares"].values()}
+        signed[did] = (sm, sdid, v)
+        print(f"  {name:13} sees {sdid[:40]}…  key {sm['key_id'][:12]}…  "
+              f"strict verify {G if ok else R}{ok}{X}")
+        fails += [] if ok else [f"scene8: {did} rejected"]
+    common = set.intersection(*views.values())
+    print(f"  airline + hotel collude, compare everything they saw: "
+          f"{G if not common else R}{len(common)} values in common{X}")
+    sm_air, did_air, _ = signed["did:web:air.example"]
+    msg_h = hashlib.sha256(signing_bytes(sm_air)).hexdigest()
+    print(f"  root origin asked for the airline's receipt -> "
+          f"{pg.get(f'/v1/receipts/{msg_h}').status_code} (would link the identities)")
+    y = next(iter(keys_from_document(res.resolve(root), root).values()))
+    lk = pg.post("/v1/pseudonyms/link", json=ceremony.user_signed(
+        dev, ceremony._cmd("link", counterparty="did:web:air.example"))).json()["link"]
+    ok = verify_link(lk, y)
+    print(f"  user proves the airline account is theirs: Y_c - Y = t·B -> "
+          f"{G if ok else R}{ok}{X} (hotel account stays unlinked)")
+    b = pg.post("/v1/disputes", json=ceremony.user_signed(
+        dev, ceremony._cmd("dispute", msg_h=msg_h))).json()["bundle"]
+    verdict, why = judge(b, sm_air, res.resolve(root)["ibtc"]["checkpoint"], root=(root, y))
+    print(f"  dispute on the airline purchase: {G}{verdict}{X} —{why.split('(', 1)[-1][:-1]}")
+    pg.post("/v1/pseudonyms/revoke", json=ceremony.user_signed(
+        dev, ceremony._cmd("pseudonym_revoke", counterparty="did:web:hotel.example")))
+    sm_h, _, v_h = signed["did:web:hotel.example"]
+    v_h._fetched_at = None
+    print(f"  user retires only the hotel identity -> hotel verifier: "
+          f"{v_h.verify(dict(sm_h), 'did:web:hotel.example').code}; "
+          f"airline identity still {res.resolve(did_air)['ibtc']['status']}")
+    if common or not ok or verdict != "authorized_by_intent":
+        fails.append("scene8")
+    return fails
 
 
 if __name__ == "__main__":

@@ -1,0 +1,15 @@
+metric,value
+root: merchant pairs sharing an identifier (of 190),190
+"root: co-sign p50 ms, first contact",8.1
+"root: co-sign p50 ms, returning",6.52
+"root: customer DID document, bytes",980
+pairwise: merchant pairs sharing an identifier (of 190),0
+"pairwise: co-sign p50 ms, first contact",8.56
+"pairwise: co-sign p50 ms, returning",6.81
+"pairwise: customer DID document, bytes",1086
+"pairwise: strict verify p50 ms (own log, receipt + consistency)",5.08
+"pairwise: link proof size, bytes (incl. root-log inclusion)",1510
+"pairwise: link proof verify, us",75.4
+pairwise: link proof valid,True
+pairwise: dispute verdict,authorized_by_intent
+pairwise: identities kept by G / share refreshes needed,20 / 1

@@ -73,6 +73,11 @@ def main() -> None:
         for r in rows_e3:
             print(f"  accountability {r['metric']:55} {r['value']}")
 
+        rows_e4 = lifecycle.pairwise(a, g, keys)
+        write("pairwise.csv", rows_e4)
+        for r in rows_e4:
+            print(f"  pairwise {r['metric']:62} {r['value']}")
+
         samples, sizes = latency.run(a, g, args.latency_n)
         write("latency.csv", samples)
         summ = latency.summary(samples)

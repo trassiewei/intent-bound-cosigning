@@ -18,6 +18,12 @@
 //!              unprovisioned instance.
 //! The same operations are exposed over HTTP (A, G) and as an offline CLI (R, which is
 //! never loaded by a running service).
+//!
+//! Pairwise identities: round2, aggregate, prove and pubkey accept an optional
+//! `tweak_hex` (a scalar t). Every share is shifted by the same t (s_i + t), so the
+//! quorum signs under Y + t·B (Lagrange coefficients sum to 1) without any new keygen;
+//! verifying shares and Y are shifted by t·B. Refreshing or repairing the base shares
+//! therefore refreshes/repairs every derived identity at once.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -219,6 +225,61 @@ fn rebuild(kp: &frost::keys::KeyPackage) -> frost::keys::KeyPackage {
     )
 }
 
+fn tweak_of(req: &Value) -> Result<Option<Scalar>, ApiError> {
+    match req.get("tweak_hex").and_then(|v| v.as_str()) {
+        None => Ok(None),
+        Some(h) => {
+            let b: [u8; 32] = hex::decode(h)
+                .ok()
+                .and_then(|v| v.try_into().ok())
+                .ok_or(ApiError::bad("bad_tweak"))?;
+            let t = Option::<Scalar>::from(Scalar::from_canonical_bytes(b))
+                .ok_or(ApiError::bad("bad_tweak"))?;
+            if t == Scalar::ZERO {
+                return Err(ApiError::bad("bad_tweak"));
+            }
+            Ok(Some(t))
+        }
+    }
+}
+
+fn shift_point(p: &[u8], t_b: &curve25519_dalek::edwards::EdwardsPoint) -> Result<Vec<u8>, ApiError> {
+    let a: [u8; 32] = p.try_into().map_err(|_| ApiError::bad("ser"))?;
+    let pt = CompressedEdwardsY(a).decompress().ok_or(ApiError::bad("ser"))?;
+    Ok((pt + t_b).compress().as_bytes().to_vec())
+}
+
+/// Public key package of the derived identity Y + t·B.
+fn tweak_pubkeys(pk: &frost::keys::PublicKeyPackage, t: &Scalar) -> Result<frost::keys::PublicKeyPackage, ApiError> {
+    let t_b = t * ED25519_BASEPOINT_TABLE;
+    let ser = |_| ApiError::bad("ser");
+    let mut shares = BTreeMap::new();
+    for (id, vs) in pk.verifying_shares() {
+        let b = shift_point(&vs.serialize().map_err(ser)?, &t_b)?;
+        shares.insert(*id, frost::keys::VerifyingShare::deserialize(&b).map_err(ser)?);
+    }
+    let y = shift_point(&pk.verifying_key().serialize().map_err(ser)?, &t_b)?;
+    Ok(frost::keys::PublicKeyPackage::new(
+        shares,
+        frost::VerifyingKey::deserialize(&y).map_err(ser)?,
+        pk.min_signers(),
+    ))
+}
+
+/// This party's key package for the derived identity: s_i + t, V_i + t·B, Y + t·B.
+fn tweak_key(kp: &frost::keys::KeyPackage, t: &Scalar) -> Result<frost::keys::KeyPackage, ApiError> {
+    let t_b = t * ED25519_BASEPOINT_TABLE;
+    let ser = |_| ApiError::bad("ser");
+    let s_bytes: [u8; 32] = kp.signing_share().serialize().try_into().map_err(|_| ApiError::bad("ser"))?;
+    let s = Option::<Scalar>::from(Scalar::from_canonical_bytes(s_bytes)).ok_or(ApiError::bad("bad_share"))?;
+    let share = frost::keys::SigningShare::deserialize((s + t).as_bytes()).map_err(ser)?;
+    let vs = frost::keys::VerifyingShare::deserialize(
+        &shift_point(&kp.verifying_share().serialize().map_err(ser)?, &t_b)?).map_err(ser)?;
+    let y = frost::VerifyingKey::deserialize(
+        &shift_point(&kp.verifying_key().serialize().map_err(ser)?, &t_b)?).map_err(ser)?;
+    Ok(frost::keys::KeyPackage::new(*kp.identifier(), share, vs, y, *kp.min_signers()))
+}
+
 struct Session {
     nonces: frost::round1::SigningNonces,
     commitments: frost::round1::SigningCommitments,
@@ -306,6 +367,22 @@ impl Core {
         self.key.as_ref().ok_or(ApiError(StatusCode::CONFLICT, "unprovisioned"))
     }
 
+    /// Key package for the requested identity (base, or derived by `tweak_hex`).
+    fn key_for(&self, req: &Value) -> Result<frost::keys::KeyPackage, ApiError> {
+        let kp = self.key()?;
+        match tweak_of(req)? {
+            None => Ok(kp.clone()),
+            Some(t) => tweak_key(kp, &t),
+        }
+    }
+
+    fn pubkeys_for(&self, req: &Value) -> Result<frost::keys::PublicKeyPackage, ApiError> {
+        match tweak_of(req)? {
+            None => Ok(self.pubkeys.clone()),
+            Some(t) => tweak_pubkeys(&self.pubkeys, &t),
+        }
+    }
+
     fn require(&self, role: Role) -> Result<(), ApiError> {
         if self.role != role {
             return Err(ApiError::forbidden("not_permitted_for_role"));
@@ -322,9 +399,14 @@ impl Core {
     // ------------------------------------------------------------ public info
 
     fn pubkey(&self) -> R {
-        let y = self.pubkeys.verifying_key().serialize().map_err(|_| ApiError::bad("ser"))?;
+        self.pubkey_of(&Value::Null)
+    }
+
+    fn pubkey_of(&self, req: &Value) -> R {
+        let pubkeys = self.pubkeys_for(req)?;
+        let y = pubkeys.verifying_key().serialize().map_err(|_| ApiError::bad("ser"))?;
         let mut shares = serde_json::Map::new();
-        for (id, vs) in self.pubkeys.verifying_shares() {
+        for (id, vs) in pubkeys.verifying_shares() {
             let b = vs.serialize().map_err(|_| ApiError::bad("ser"))?;
             shares.insert(ident_name(id).into(), Value::String(hex::encode(b)));
         }
@@ -375,7 +457,7 @@ impl Core {
             .sessions
             .remove(sid.as_str().unwrap_or(""))
             .ok_or(ApiError(StatusCode::NOT_FOUND, "unknown_or_used_session"))?;
-        let key = self.key()?;
+        let key = &self.key_for(&req)?;
         let pkg: frost::SigningPackage = from_value(field(&req, "signing_package"), "bad_signing_package")?;
         let expected = b64(field(&req, "expected_message_b64").as_str().unwrap_or(""))?;
         if pkg.message().as_slice() != expected.as_slice() {
@@ -403,10 +485,11 @@ impl Core {
         if shares.len() < *self.key()?.min_signers() as usize {
             return Err(ApiError::bad("not_enough_signers"));
         }
-        let sig = frost::aggregate(&pkg, &shares, &self.pubkeys)
+        let pubkeys = self.pubkeys_for(&req)?;
+        let sig = frost::aggregate(&pkg, &shares, &pubkeys)
             .map_err(|_| ApiError::forbidden("aggregate_failed"))?;
-        // Self-verify with Y before releasing.
-        self.pubkeys
+        // Self-verify with Y (or the derived identity) before releasing.
+        pubkeys
             .verifying_key()
             .verify(pkg.message(), &sig)
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "self_verify_failed"))?;
@@ -420,7 +503,7 @@ impl Core {
     /// share V_i = s_i·B. Verifiable with any Ed25519 library against V_i.
     fn prove(&self, req: Value) -> R {
         let msg = b64(field(&req, "message_b64").as_str().unwrap_or(""))?;
-        let key = self.key()?;
+        let key = &self.key_for(&req)?;
         let s_bytes: [u8; 32] = key
             .signing_share()
             .serialize()
@@ -546,7 +629,7 @@ impl Core {
 
     fn dispatch(&mut self, op: &str, req: Value) -> R {
         match op {
-            "pubkey" => self.pubkey(),
+            "pubkey" => self.pubkey_of(&req),
             "round1" => self.round1(),
             "signing_package" => self.signing_package(req),
             "round2" => self.round2(req),
@@ -592,7 +675,7 @@ async fn serve(role: Role, key: &Path, pubkey_path: &Path, port: u16) -> Result<
     });
 
     let app = Router::new()
-        .route("/pubkey", get(op_handler("pubkey")))
+        .route("/pubkey", get(op_handler("pubkey")).post(op_handler("pubkey")))
         .route("/round1", post(op_handler("round1")))
         .route("/signing_package", post(op_handler("signing_package")))
         .route("/round2", post(op_handler("round2")))
@@ -724,6 +807,29 @@ mod tests {
         let s_r = frost::keys::repairable::repair_share_part2(&[d_g[&helpers[1]], d_r[&helpers[1]]]);
         let kp = frost::keys::repairable::repair_share_part3(&[s_g, s_r], a, &pk).unwrap();
         assert_eq!(kp.signing_share(), kps[0].signing_share());
+    }
+
+    #[test]
+    fn tweaked_shares_sign_under_derived_identity() {
+        let (kps, pk) = dealer();
+        let mut w = [0u8; 64];
+        OsRng.fill_bytes(&mut w);
+        let t = Scalar::from_bytes_mod_order_wide(&w);
+        let pk_t = tweak_pubkeys(&pk, &t).unwrap();
+        let a = tweak_key(&kps[0], &t).unwrap();
+        let g = tweak_key(&kps[1], &t).unwrap();
+        let sig = sign(&[&a, &g], &pk_t, b"m").unwrap();
+        pk_t.verifying_key().verify(b"m", &sig).unwrap();
+        assert!(pk.verifying_key().verify(b"m", &sig).is_err());
+        // Y_t = Y + t*B
+        let y = CompressedEdwardsY(pk.verifying_key().serialize().unwrap().try_into().unwrap())
+            .decompress().unwrap();
+        let y_t = (y + &t * ED25519_BASEPOINT_TABLE).compress();
+        assert_eq!(pk_t.verifying_key().serialize().unwrap(), y_t.as_bytes().to_vec());
+        // mixing a base share with a tweaked one fails
+        assert!(sign(&[&kps[0], &g], &pk_t, b"m").is_err());
+        // derived verifying shares match derived signing shares
+        assert_eq!(a.verifying_share(), pk_t.verifying_shares().get(a.identifier()).unwrap());
     }
 
     #[test]

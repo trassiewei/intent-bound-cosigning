@@ -135,7 +135,9 @@ class PolicyEngine:
             out.append(i)
         return out
 
-    def evaluate(self, m: dict, intents: dict[str, Intent], now: int, frozen: bool) -> Decision:
+    def evaluate(self, m: dict, intents: dict[str, Intent], now: int, frozen: bool,
+                 key_id: str | None = None) -> Decision:
+        """`key_id`: the identity G resolved for this request (Y, or a pairwise Y_c)."""
         if frozen:
             return Decision(DENY, FROZEN)
         try:
@@ -144,7 +146,7 @@ class PolicyEngine:
             return Decision(DENY, SCHEMA_UNKNOWN)
         except (SchemaError, CanonError):
             return Decision(DENY, SCHEMA_UNKNOWN)
-        if m["key_id"] != self.key_id or abs(m["iat"] - now) > self.skew:
+        if m["key_id"] != (key_id or self.key_id) or abs(m["iat"] - now) > self.skew:
             return Decision(DENY, SCHEMA_UNKNOWN)
         if not self.rate.hit(m["verifier_id"], now):
             return Decision(DENY, RATE_LIMITED)

@@ -48,6 +48,37 @@
   （不含取文档），证明 329 B。本地用固定表把商家 DID 映射到端口，代替 DNS+TLS。
   **认证 ≠ 诚实**：恶意商家照样能通过认证，注入照样靠 G 拦（有测试）。
 
+## 派生身份（pairwise identities）
+
+- **构造**：对每个对手方 c，G 抽一个随机标量 t_c（不是 PRF 派生：t_c 连同注册事件写进主审计日志，
+  重放即可恢复）。三方份额都平移 t_c：s_i' = s_i + t_c，因 Lagrange 系数和为 1，法定人数签出的是
+  Y_c = Y + t_c·B 下的普通 Ed25519 签名。sidecar 的 round2 / aggregate / prove / pubkey 接受可选
+  `tweak_hex`，现场算平移后的 KeyPackage / PublicKeyPackage，不落盘。FROST 的绑定因子与挑战都包含
+  群公钥，所以两方必须用同一 t_c，否则聚合自检失败。
+- **相关密钥安全**：Ed25519 的挑战 H(R, A, m) 包含公钥，这是加法相关密钥下 Schnorr 签名仍安全的
+  前提（key-prefixed Schnorr 的 RKA 安全；报告里引用并核对文献）。
+- **谁决定用哪个身份**：只有 G。A 通过 `POST /v1/sign-requests/identity`（mTLS + 份额认证）按
+  verifier_id 取身份；G 对每个请求再查一遍：pairwise 身份只能对它绑定的那个 verifier 用
+  （`pseudonym_mismatch`），pairwise 模式下根身份一律拒（`pairwise_required`）——被劫持的 LLM 或被
+  攻陷的 A 都没法用同一身份把两个商家串起来。t_c 下发给 A：A 持有 s_A，本来就在用户一侧。
+- **为什么每个身份要单独的日志**：共享 Merkle 根、共享哈希链 `prev`、共享序号都能让两个商家比对出
+  同一用户。每个派生身份的日志是主日志的纯函数（`Registry.replay`，有测试保证重放一致），检查点
+  用 s_G + t_c 签，DID 文档发布平移后的验证份额 V_i + t_c·B——仍然插值到 Y_c，所以
+  `checkpoint.verified_checkpoint`、严格 verifier 的一致性检查原样可用。根来源 `/v1/receipts`
+  对派生身份的签名返回 404（否则就确认了关联）。
+- **关联证明**：`/v1/pseudonyms/link`（K_U 命令）返回 {root Y, Y_c, t_c, 派生 DID} 以及主日志里
+  注册记录的包含证明。验证只需检查 Y_c − Y = t_c·B。含义：能以 Y_c 签名的恰好是控制 Y 的法定人数，
+  所以 Y_c 下的签名可归责到 Y。注意任何人都能对任意 Y 造出 Y + t·B 和对应"证明"——但没有 Y 的
+  法定人数就签不出 Y_c 下的签名，所以这不影响归责方向。争议包对派生签名额外带注册记录，
+  `judge(..., root=(did, Y))` 验证关联。
+- **生命周期一次覆盖全部**：刷新/修复只做在基础份额上，所有派生身份同时轮换（Y_c、DID 不变，
+  发布的份额变）；根吊销 = 全部吊销；也可只吊销一个（`/v1/pseudonyms/revoke`）。过期继承根身份。
+- **元数据仍会关联（未解决）**：所有派生 DID 都在 G 运营方的主机名下（did:web:<host>:p:<label>），
+  匿名集是该运营方的全部用户；单用户 demo 里主机名就能关联。还有时间、IP、支付通道等侧信道。
+  商家账户绑定派生 DID 是"首次接触即注册"（`Verifier.enroll`），密钥仍只取自该 DID 的 did:web 文档。
+- **默认关闭**（`policy.identity.pairwise`），demo 场景 0–7 用根身份；场景 8 在同一组 live sidecar 上
+  起一个 pairwise 模式的进程内 G。
+
 ## 影响安全论证、需要在报告里写明的
 
 1. **A 在 G 批准后才做 round 1**（spec「调用顺序」第 2 步是 A 先 round 1 再请求 G）。

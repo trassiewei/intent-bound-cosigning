@@ -24,10 +24,10 @@ from nacl.signing import VerifyKey
 from ibtc_common.checkpoint import verified_checkpoint
 from ibtc_common.didweb import (
     DidWebResolver,
+    base_url,
     document_status,
     document_valid_until,
     keys_from_document,
-    origin,
 )
 from ibtc_common.jcs import CanonError, check
 from ibtc_common.merkle import entry_hash, verify_consistency, verify_inclusion
@@ -87,6 +87,13 @@ class Verifier:
         self._fetched_at: float | None = None
         self._replay: dict[tuple[str, str], int] = {}
         self._lock = threading.Lock()
+
+    def enroll(self, did: str) -> None:
+        """Bind a new account identity (e.g. the pairwise DID a customer signed up with).
+        Keys still come only from that DID's own did:web document."""
+        if did not in self.trusted_dids:
+            self.trusted_dids.append(did)
+            self._fetched_at = None
 
     def refresh_keys(self) -> None:
         keys: dict[str, bytes] = {}
@@ -183,7 +190,7 @@ class Verifier:
             if 0 < old["size"] < cp["size"]:
                 try:
                     proof = self.resolver.fetch(
-                        did, f"{origin(did)}/v1/transparency/consistency"
+                        did, f"{base_url(did)}/v1/transparency/consistency"
                              f"?first={old['size']}&second={cp['size']}").get("proof", [])
                 except (httpx.HTTPError, ValueError, KeyError, TypeError):
                     return None     # cannot check now: fail closed, retry later
@@ -202,7 +209,7 @@ class Verifier:
             return "no_receipt"
         msg_h = hashlib.sha256(signing_bytes(sm)).hexdigest()
         try:
-            rc = self.resolver.fetch(did, f"{origin(did)}/v1/receipts/{msg_h}")
+            rc = self.resolver.fetch(did, f"{base_url(did)}/v1/receipts/{msg_h}")
             doc = self.resolver.resolve(did)
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
             return "no_receipt"

@@ -25,6 +25,13 @@ controls, and need no changes.
   different histories to different parties is caught with signed evidence. In a dispute
   the user discloses one transaction's records to an arbiter, who decides without
   trusting G.
+- **Pairwise identities from one sharing.** In pairwise mode each counterparty sees its
+  own identity Y_c = Y + t_c·B (every share shifted by the same secret t_c — no new
+  keygen), its own did:web document and its own transparency log, so colluding merchants
+  find nothing in common (0 of 190 merchant pairs vs 190 of 190 with one identity). The
+  user can prove any one account is theirs (Y_c − Y = t_c·B), a dispute attributes a
+  pairwise signature to Y, and one share refresh rotates every derived identity at once;
+  each can also be revoked alone.
 - **Intent-bound co-signing.** G co-signs only actions inside an envelope the user signed
   on their own device, or actions the device approved byte-for-byte — so a prompt-injected
   agent cannot sign what the user did not intend.
@@ -38,7 +45,7 @@ Requirements: Linux/macOS, Rust stable (`rustup`), [`uv`](https://docs.astral.sh
 ```bash
 uv sync                 # Python deps (.venv)
 make keys               # FROST 2-of-3 shares (A, G, R) + group key Y, user-device key K_U
-make test               # Rust + Python tests (84)
+make test               # Rust + Python tests (95)
 make up                 # start every trust domain as a local process (ports below)
 make demo               # NLIP scenario: injection, look-alike merchant, agent compromise ->
                         # rotation, freeze, renewal, dispute (~1 s)
@@ -86,7 +93,8 @@ open http://localhost:8100/.well-known/did.json   # Y, status and the log checkp
 ```
 sidecar/        Rust: frost-ed25519 3.0 + axum, 127.0.0.1 only, nonces in memory only
 ibtc_common/    strict JSON + JCS, action schemas, message format, did:web, NLIP carriage
-guard/          G: policy engine, approval page, lifecycle ceremonies, Merkle audit log, did:web
+guard/          G: policy engine, approval page, lifecycle ceremonies, Merkle audit log, did:web,
+                pairwise identities (registry, per-identity logs and DID documents)
 recovery/       the user's recovery tool: courier for refresh / rotate-agent / device recovery
 arbiter/        dispute judge: verifies a disclosed bundle without trusting G
 agent_signer/   A: request_action (the LLM's only tool), FROST coordination

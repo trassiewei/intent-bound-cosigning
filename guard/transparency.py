@@ -27,6 +27,11 @@ def dispute_bundle(audit: AuditLog, msg_h: str) -> dict | None:
         if ev[i]["t"] == "reserve":
             picks += [j for j, e in enumerate(ev[:i])
                       if e.get("t") == "intent" and e.get("intent_id") == ev[i]["intent_id"]]
+    # a pairwise signature: the registration that links its identity Y_c to Y
+    pid = ev[i_signed].get("pid")
+    if pid:
+        picks += [j for j, e in enumerate(ev[:i_signed])
+                  if e.get("t") == "pseudonym" and e.get("pid") == pid]
     # every user-device key that was valid up to the signature
     picks += [j for j, e in enumerate(ev[:i_signed])
               if e.get("t") in ("device", "device_rotated")]

@@ -98,6 +98,7 @@ class SignRequest:
     round1_at: float = 0.0
     tier_human: bool = False
     created: float = 0.0
+    pseudonym: Any = None         # pairwise identity signing this request (None: Y)
 
 
 class GuardState:
@@ -132,10 +133,14 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
     engine = PolicyEngine(cfg.policy, cfg.payees, kid)
     ttl = cfg.policy.get("g_session_ttl_seconds", 60)
     audit = AuditLog(cfg.audit_path, cfg.counter_path)
+    from .pairwise import Registry
+    reg = Registry(cfg.did, y)
+    pairwise = bool(cfg.policy.get("identity", {}).get("pairwise", False))
     lc = cfg.policy.get("lifecycle", {})
     validity = int(lc.get("identity_validity_seconds", 90 * 86400))
     try:
         _replay(st, audit.load())
+        reg.replay(audit.entries)
     except AuditError as e:   # tampered or rolled-back state: fail closed
         st.frozen, st.frozen_reason = True, f"audit: {e}"
     if st.valid_until is None and st.ku_pub is not None:   # log predates expiry support
@@ -161,7 +166,8 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
         return int(cfg.clock())
 
     def log(event: dict) -> None:
-        audit.append(event, now())
+        rec = audit.append(event, now())
+        reg.on_event(event, rec["ts"])     # pairwise logs mirror their own events
 
     def release(r: SignRequest, status: str, reason: str | None) -> None:
         r.status = status
@@ -294,7 +300,10 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
         """Proof that the user's guard logged co-signing this message. Public: it reveals
         only msg_h (which the asker already knows) and a request id."""
         with st.lock:
-            idx = audit.find(lambda e: e.get("t") == "signed" and e.get("msg_h") == msg_h)
+            # Pairwise signatures get receipts only from their own log: answering here
+            # would confirm the pseudonym belongs to this root identity.
+            idx = audit.find(lambda e: e.get("t") == "signed" and e.get("msg_h") == msg_h
+                             and "pid" not in e)
             if not idx:
                 raise HTTPException(404, "no_receipt")
             return {"entry": audit.entries[idx[-1]], "inclusion": audit.inclusion(idx[-1])}
@@ -392,11 +401,23 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
             if b:
                 log({"t": "deny", "msg_h": hashlib.sha256(msg).hexdigest(), "reason": b})
                 return JSONResponse({"status": "denied", "reason": b}, 403)
-            d = engine.evaluate(m, st.intents, now(), False)
+            msg_h = hashlib.sha256(msg).hexdigest()
+            # Which identity signs: Y, or the pairwise Y_c bound to exactly this verifier.
+            p = reg.by_kid.get(m.get("key_id")) if isinstance(m.get("key_id"), str) else None
+            why = None
+            if p is not None and p.revoked:
+                why = "revoked"
+            elif p is not None and m.get("verifier_id") != p.counterparty:
+                why = "pseudonym_mismatch"      # one counterparty's identity used with another
+            elif p is None and pairwise and m.get("key_id") == kid:
+                why = "pairwise_required"       # the root identity would link counterparties
+            if why:
+                log({"t": "deny", "msg_h": msg_h, "reason": why})
+                return JSONResponse({"status": "denied", "reason": why}, 403)
+            d = engine.evaluate(m, st.intents, now(), False, key_id=p.kid if p else kid)
             rid = secrets.token_urlsafe(16)
             r = SignRequest(rid, m, msg, status="denied", reason=d.reason,
-                            reservation=d.reservation, created=cfg.clock())
-            msg_h = hashlib.sha256(msg).hexdigest()
+                            reservation=d.reservation, created=cfg.clock(), pseudonym=p)
             if d.kind == DENY:
                 log({"t": "deny", "msg_h": msg_h, "reason": d.reason})
                 return JSONResponse({"status": "denied", "reason": d.reason}, 403)
@@ -479,7 +500,8 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
                                      "reason": r.reason or "not_approved"}, 403)
             sid, r.sid_g = r.sid_g, None        # one round-2 attempt per G session
             try:
-                share = sc.round2(sid, body.get("signing_package"), r.msg)
+                share = sc.round2(sid, body.get("signing_package"), r.msg,
+                                  tweak=r.pseudonym.t if r.pseudonym else None)
             except SidecarError as e:
                 reason = MESSAGE_MISMATCH if e.code in (
                     "message_mismatch", "commitment_mismatch", "bad_signing_package") else e.code
@@ -489,7 +511,8 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
             # Conservative: counted as spent once G releases its share (R6).
             r.status = "signed"
             r.reservation = None
-            log({"t": "signed", "rid": rid, "msg_h": hashlib.sha256(r.msg).hexdigest()})
+            log({"t": "signed", "rid": rid, "msg_h": hashlib.sha256(r.msg).hexdigest(),
+                 **({"pid": r.pseudonym.label} if r.pseudonym else {})})
             return {"signature_share": share}
 
     # ------------------------------------------------------------ P1: intent drafts
@@ -625,6 +648,12 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
     register_lifecycle(app, SimpleNamespace(
         st=st, sc=sc, cfg=cfg, log=log, now=now, verify_user_cmd=verify_user_cmd,
         apply_pending_device=apply_pending_device, validity=validity))
+    from .pairwise import register as register_pairwise
+    register_pairwise(app, SimpleNamespace(
+        st=st, sc=sc, cfg=cfg, reg=reg, pairwise=pairwise, log=log, audit=audit,
+        blocked=blocked, identity_status=identity_status, agent_body=agent_body,
+        verify_user_cmd=verify_user_cmd))
+    app.state.pseudonyms = reg
     return app
 
 

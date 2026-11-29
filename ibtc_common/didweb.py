@@ -97,13 +97,23 @@ class DidWebResolver:
 
     def fetch(self, did: str, url: str) -> dict:
         """GET a URL on the DID's origin (e.g. the receipt endpoint)."""
-        client = self._clients.get(did, self._client)
+        # per-DID override, else the override for the DID's host (path-based DIDs)
+        client = self._clients.get(did) or self._clients.get(":".join(did.split(":")[:3]),
+                                                             self._client)
         if client is not self._client:  # base_url-bound test client: use path only
             url = "/" + url.split("/", 3)[3]
         r = client.get(url)
         if r.status_code != 200:     # library-independent (httpx or Starlette's fork)
             raise ValueError(f"{url}: HTTP {r.status_code}")
         return r.json()
+
+
+def base_url(did: str) -> str:
+    """Where a DID's services live: the origin for did:web:<host>, or the DID's path for
+    path-based identifiers (did:web:<host>:p:<label> -> https://<host>/p/<label>)."""
+    url = did_to_url(did)
+    return url[: -len("/.well-known/did.json")] if url.endswith("/.well-known/did.json") \
+        else url[: -len("/did.json")]
 
 
 def origin(did: str) -> str:

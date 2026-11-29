@@ -13,6 +13,8 @@ E2 compromise recovery: wall time of the refresh / rotate-agent ceremonies on th
    sidecars, and what verifiers have to do (nothing) — vs re-keying a platform key.
 E3 accountability: receipt and dispute-bundle cost; strict-receipt verifiers vs
    signatures produced outside the user's log.
+E4 pairwise identities: what colluding merchants can link (root identity vs one derived
+   identity per merchant), co-signing overhead, link-proof and dispute cost.
 """
 from __future__ import annotations
 
@@ -313,3 +315,112 @@ def accountability(a, g, keys: Path, n: int = 100) -> list[dict]:
         {"metric": "arbiter verdicts", "value": ";".join(sorted(set(verdicts)))},
         {"metric": "audit log entries at end", "value": log_size},
     ]
+
+
+# ------------------------------------------------------------------ E4
+
+
+def pairwise(a, g, keys: Path, merchants: int = 20, n: int = 100) -> list[dict]:
+    """Pairwise identities: what K colluding merchants can link, and what it costs."""
+    from itertools import combinations
+
+    from ibtc_common.didweb import keys_from_document
+    from ibtc_common.pairwise import verify_link
+
+    names = {f"did:web:m{i}.example": f"Merchant {i}" for i in range(merchants)}
+    payees = {d: {"name": nm, "class": "retail"} for d, nm in names.items()}
+
+    def stack(pw: bool):
+        clock = Clock()
+        cfg = GuardConfig(clock=clock, payees=payees)
+        cfg.policy["human"] = {**cfg.policy["human"], "max_pending": 10**6}
+        cfg.policy["rate_limit"] = {"per_verifier_per_minute": 10**6}
+        cfg.policy["identity"] = {"pairwise": pw}
+        app = create_app(cfg, sidecar=SidecarClient(g.url))
+        guard = TestClient(app)
+        dev = UserDevice.generate()
+        guard.post("/v1/device", json={"pubkey_hex": dev.pubkey.hex()})
+        guard.post("/v1/intents", json=dev.sign_envelope({
+            "intent_id": "int-pw", "allowed": [{"type": "payment", "payee_class": "retail",
+            "max_total": {"value": 10**12, "currency": "USD"}, "max_count": 10**7}],
+            "window": {"nbf": clock() - 60, "exp": clock() + 10**6}}))
+        agent = AgentSigner(AgentConfig(clock=clock), sidecar=SidecarClient(a.url), guard=guard)
+        return clock, app, guard, dev, agent, DidWebResolver(clients={GUARD_DID: guard})
+
+    def pay(d, i):
+        return {"schema": "ibtc/payment@1", "type": "payment",
+                "payee": {"id": d, "verified_name": names[d]},
+                "amount": {"value": 100 + i, "currency": "USD"}, "ref": f"o{i}"}
+
+    def view(resolver, out):
+        """Everything a merchant learns about its customer: the signed message's key and
+        the customer's DID document (key, shares, checkpoint)."""
+        sm, did = out["signed_message"], out["signer_did"]
+        doc = resolver.resolve(did)
+        return {sm["key_id"], did, doc["verificationMethod"][0]["publicKeyJwk"]["x"],
+                doc["ibtc"]["checkpoint"]["root"], doc["ibtc"]["checkpoint"]["sig"],
+                *doc["ibtc"]["shares"].values()}
+
+    rows, linked, lat = [], {}, {}
+    for mode in (False, True):
+        clock, app, guard, dev, agent, resolver = stack(mode)
+        views, first_ms, ms = [], [], []
+        for j, d in enumerate(names):
+            clock.t += 1
+            t = time.perf_counter()
+            out = agent.request_action(pay(d, j), d)
+            first_ms.append((time.perf_counter() - t) * 1000)
+            views.append(view(resolver, out))
+        for i in range(n):
+            clock.t += 1
+            d = list(names)[i % merchants]
+            t = time.perf_counter()
+            out = agent.request_action(pay(d, i), d)
+            ms.append((time.perf_counter() - t) * 1000)
+        assert out["status"] == "signed"
+        pairs = list(combinations(range(merchants), 2))
+        linked[mode] = sum(1 for x, y in pairs if views[x] & views[y])
+        lat[mode] = (statistics.median(first_ms), statistics.median(ms))
+        label = "pairwise" if mode else "root"
+        rows += [
+            {"metric": f"{label}: merchant pairs sharing an identifier (of {len(pairs)})",
+             "value": linked[mode]},
+            {"metric": f"{label}: co-sign p50 ms, first contact", "value": round(lat[mode][0], 2)},
+            {"metric": f"{label}: co-sign p50 ms, returning", "value": round(lat[mode][1], 2)},
+            {"metric": f"{label}: customer DID document, bytes",
+             "value": len(jcs(resolver.resolve(out["signer_did"])))},
+        ]
+        if mode:
+            d = next(iter(names))
+            v = Verifier(d, [agent.identity(d)["did"]], resolver=resolver, clock=clock,
+                         require_receipt=True)
+            sv = []
+            for i in range(n):
+                clock.t += 1
+                sm = agent.request_action(pay(d, 1000 + i), d)["signed_message"]
+                t = time.perf_counter()
+                assert v.verify(dict(sm), d).ok
+                sv.append((time.perf_counter() - t) * 1000)
+            y = next(iter(keys_from_document(resolver.resolve(GUARD_DID), GUARD_DID).values()))
+            body = ceremony.user_signed(dev, ceremony._cmd("link", clock, counterparty=d))
+            lk = guard.post("/v1/pseudonyms/link", json=body).json()
+            t = time.perf_counter()
+            ok = all(verify_link(lk["link"], y) for _ in range(100))
+            link_us = (time.perf_counter() - t) * 1e4
+            msg_h = hashlib.sha256(signing_bytes(sm)).hexdigest()
+            b = guard.post("/v1/disputes", json=ceremony.user_signed(
+                dev, ceremony._cmd("dispute", clock, msg_h=msg_h))).json()["bundle"]
+            cp = guard.get("/.well-known/did.json").json()["ibtc"]["checkpoint"]
+            rows += [
+                {"metric": "pairwise: strict verify p50 ms (own log, receipt + consistency)",
+                 "value": round(statistics.median(sv), 2)},
+                {"metric": "pairwise: link proof size, bytes (incl. root-log inclusion)",
+                 "value": len(jcs({k: lk[k] for k in ("link", "record")}))},
+                {"metric": "pairwise: link proof verify, us", "value": round(link_us, 1)},
+                {"metric": "pairwise: link proof valid", "value": ok},
+                {"metric": "pairwise: dispute verdict",
+                 "value": judge(b, sm, cp, root=(GUARD_DID, y))[0]},
+                {"metric": "pairwise: identities kept by G / share refreshes needed",
+                 "value": f"{len(app.state.pseudonyms.by_label)} / 1"},
+            ]
+    return rows

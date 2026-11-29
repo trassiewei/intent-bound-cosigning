@@ -40,10 +40,29 @@ class AgentSigner:
         # A authenticates to G with its FROST share (no separate channel credential).
         self.auth = ShareAuth("A", self.sc, cfg.clock)
         self.pending: dict[str, dict] = {}   # request_id -> m awaiting human approval
+        self.identities: dict[str, dict] = {}   # verifier_id -> identity G assigned
+
+    def identity(self, verifier_id: str) -> dict:
+        """The identity (root Y, or the pairwise Y_c) G assigns to this verifier."""
+        if verifier_id not in self.identities:
+            r = self.guard.post("/v1/sign-requests/identity", json={"verifier_id": verifier_id},
+                                auth=self.auth)
+            if r.status_code != 200:
+                return {"error": r.json().get("reason", f"http_{r.status_code}")}
+            self.identities[verifier_id] = r.json()
+        return self.identities[verifier_id]
+
+    @staticmethod
+    def _tweak(ident: dict) -> bytes | None:
+        return bytes.fromhex(ident["tweak_hex"]) if ident.get("tweak_hex") else None
 
     def request_action(self, action: Any, verifier_id: str, tier: str | None = None) -> dict:
+        ident = self.identity(verifier_id) if isinstance(verifier_id, str) else {}
+        if "error" in ident:
+            return {"status": "denied", "reason": ident["error"]}
         try:
-            m = build_message(action, verifier_id, self.kid, iat=int(self.cfg.clock()), tier=tier)
+            m = build_message(action, verifier_id, ident.get("key_id", self.kid),
+                              iat=int(self.cfg.clock()), tier=tier)
             msg = signing_bytes(m)
         except (CanonError, TypeError, AttributeError) as e:
             return {"status": "denied", "reason": "schema_unknown", "detail": str(e)}
@@ -58,11 +77,13 @@ class AgentSigner:
         if r.status_code != 200:
             return {"status": "denied", "reason": body.get("reason", f"http_{r.status_code}")}
         sid_a, comm_a = self.sc.round1()
-        return self._finish(body["request_id"], m, msg, sid_a, comm_a, body["commitments"])
+        return self._finish(body["request_id"], m, msg, sid_a, comm_a, body["commitments"],
+                            ident)
 
     def complete(self, request_id: str) -> dict:
         """Continue a human-approved request (poll result of GET /v1/sign-requests/{id})."""
         m = self.pending.get(request_id)
+        ident = self.identities.get(m["verifier_id"], {}) if m else {}
         if m is None:
             return {"status": "denied", "reason": "unknown_request"}
         r = self.guard.get(f"/v1/sign-requests/{request_id}", auth=self.auth)
@@ -75,10 +96,12 @@ class AgentSigner:
             return {"status": "denied", "reason": body.get("reason", status)}
         self.pending.pop(request_id, None)
         sid_a, comm_a = self.sc.round1()   # fresh nonce: human latency exceeds nonce TTL
-        return self._finish(request_id, m, signing_bytes(m), sid_a, comm_a, body["commitments"])
+        return self._finish(request_id, m, signing_bytes(m), sid_a, comm_a, body["commitments"],
+                            ident)
 
     def _finish(self, rid: str, m: dict, msg: bytes, sid_a: str, comm_a: Any,
-                comm_g: Any) -> dict:
+                comm_g: Any, ident: dict) -> dict:
+        tweak = self._tweak(ident)
         try:
             pkg = self.sc.signing_package({"A": comm_a, "G": comm_g}, msg)
         except SidecarError as e:
@@ -89,11 +112,13 @@ class AgentSigner:
             return {"status": "denied", "reason": r.json().get("reason", f"http_{r.status_code}")}
         share_g = r.json()["signature_share"]
         try:
-            share_a = self.sc.round2(sid_a, pkg, msg)
-            sig = self.sc.aggregate(pkg, {"A": share_a, "G": share_g})
+            share_a = self.sc.round2(sid_a, pkg, msg, tweak=tweak)
+            sig = self.sc.aggregate(pkg, {"A": share_a, "G": share_g}, tweak=tweak)
         except SidecarError as e:
             return {"status": "denied", "reason": e.code}
-        return {"status": "signed", "signed_message": attach_sig(m, sig)}
+        # signer_did: the did:web the verifier resolves this key from (account binding)
+        return {"status": "signed", "signed_message": attach_sig(m, sig),
+                "signer_did": ident.get("did")}
 
 
 def create_app(cfg: AgentConfig | None = None, signer: AgentSigner | None = None) -> FastAPI:

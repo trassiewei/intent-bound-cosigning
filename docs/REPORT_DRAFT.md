@@ -19,6 +19,17 @@ author's decision. Related work and sources: `docs/TRACK2_AUDIT.md`.
    Completes the lifecycle: issuance binds the identity to the user's device with an
    expiry (`valid_until`) that G enforces and verifiers check from cached documents;
    only the device can renew.
+2b. **Pairwise agent identities with one shared lifecycle.** From one FROST sharing, the
+   quorum signs under a different identity per counterparty, Y_c = Y + t_c·B, by shifting
+   every share by t_c — no keygen, plain Ed25519 for verifiers. Each identity has its own
+   did:web document and transparency log, so colluding counterparties find no common
+   identifier; the user (or a dispute) links one identity to Y with a proof checkable as
+   Y_c − Y = t_c·B. Refresh, repair, expiry and revocation of Y apply to every derived
+   identity at once; each can also be revoked alone. [Related work to cite and position
+   against: BIP32 / threshold HD derivation in MPC wallets (derivation without lifecycle or
+   per-identity transparency), pairwise DIDs (did:peer; independent keys, so N lifecycles),
+   group signatures / TAPS (Boneh–Komlo, CRYPTO'22: private accountability but non-standard
+   signatures). Verify all citations.]
 3. **Mutual agent-to-agent authentication over NLIP**: verifiers authenticate the agent
    by Y; the agent authenticates counterparties by challenge-response under their did:web
    keys before any reply reaches the LLM; order results become signed receipts.
@@ -48,7 +59,9 @@ SP3). `make demo` walks through: user-signed intent → auto-tier purchase → d
 booking → injected payment blocked → **look-alike "Example Air" fails mutual
 authentication** → replay rejected → **A's share leaks: new A instance,
 same identity, stolen share refused by G** → **freeze takes effect at the signer; device renews the identity** →
-**airline requires a receipt; the user discloses one purchase to an arbiter**.
+**airline requires a receipt; the user discloses one purchase to an arbiter** →
+**pairwise mode: airline and hotel see unrelated identities; the user links one; one is
+retired alone**.
 [Optional: one paragraph proposing `ibtc-*` sub-message types as an NLIP/ECMA-430 extension.]
 
 ## 3 Design and implementation (30%)
@@ -76,11 +89,18 @@ Roles: A (agent platform), G (guard, user's domain), R (offline recovery), user 
   and bound to Y by share interpolation (Y = 2V_A − V_G); RFC 6962 consistency proofs, so a
   strict verifier detects a forked or rewound log and keeps two signed checkpoints as
   transferable evidence; receipts, dispute bundles, arbiter.
+- **Pairwise identities**: G alone picks the identity from the verifier id (enforced per
+  request: `pseudonym_mismatch`, `pairwise_required`); sidecar ops take a tweak; per-identity
+  logs are pure functions of the main log, checkpoints signed with s_G + t_c and bound to
+  Y_c by the shifted verifying shares; the root origin refuses receipts for pairwise
+  signatures; link proofs and dispute bundles carry the registration record with an
+  inclusion proof in the root log. Security rests on DDH (unlinkability) and the
+  related-key security of key-prefixed Schnorr (Ed25519 hashes the public key).
 - **Transport**: A and the recovery courier reach G over mutual TLS 1.3; TLS is not the
   credential (stolen TLS cert + stolen old share → 401).
 - **Why threshold signing** (table from SPEC).
 - Implementation: Rust sidecar (frost-ed25519 3.0) for all share operations incl. offline
-  R; Python services; 84 tests. Implementation lessons: frost-core 3.0.0 `refresh_share`
+  R; Python services; 95 tests. Implementation lessons: frost-core 3.0.0 `refresh_share`
   leaves `KeyPackage.verifying_share` stale; FastAPI's JSON parser resolves duplicate keys;
   running A's round 1 before G decides lets an attacker exhaust nonce sessions; a
   `tier=human` request pre-deducted budget; verifier key caches made revocation silently
@@ -100,14 +120,14 @@ agent's signing material tries one new signature per second for 2 h after revoca
 | **Ours (any verifier policy)** | **0** | **0 s** (already-issued signatures expire ≤ 300 s) |
 
 **E2 compromise recovery** (`recovery.csv`): proactive refresh p50 42 ms; replacing a
-compromised A (repair + refresh) p50 62 ms; identity unchanged; verifier actions 0; the
+compromised A (repair + refresh) p50 60 ms; identity unchanged; verifier actions 0; the
 stolen share cannot authenticate to G afterwards. Re-keying a platform-held key changes
 the key verifiers must fetch and leaves the old key usable until each refreshes (E1).
 
 **E3 accountability** (`accountability.csv`): strict verifiers accept 100/100 signatures in
 the user's log and 0/100 produced outside it (lenient: 100/100); a forked history shown to
 a strict verifier that saw the other one is detected 20/20 (both directions); consistency
-proof 373 B; strict verification incl. receipt + consistency check p50 4.8 ms (in-process);
+proof 373 B; strict verification incl. receipt + consistency check p50 4.7 ms (in-process);
 receipt 696 B; dispute bundle 3.8 KB (4 records); arbiter 0.13 ms; counterparty-visible
 artefacts contain no intent data.
 
@@ -116,8 +136,15 @@ except in-envelope abuse (bounded by the cap, $994 vs $9,940 for B1/B3); AP2-sty
 on cross-verifier salami, key substitution and stolen platform secrets. Budget probing:
 B4 reveals the cap in 1 quote; Ours median error $211.50 (2 quotes).
 
-**E5 overhead**: co-signing p50 16.1 ms end-to-end with A↔G over mutual TLS 1.3 (incl.
-share-bound auth; 15.6 ms over plain HTTP) vs 0.02 ms local; signed message 503 B
+**E4b pairwise identities** (`pairwise.csv`, 20 merchants, in-process G): merchant pairs
+sharing any identifier they observe (key, DID, verifying shares, checkpoint root/sig):
+root identity 190/190, pairwise 0/190. Co-signing p50 6.8 ms vs 6.5 ms (first contact
+8.6 vs 8.1 ms: one extra identity call); DID document 1,086 vs 980 B; strict verification
+on the pairwise log p50 5.1 ms; link proof 1.5 KB, verify 75 µs; dispute on a pairwise
+signature → authorized_by_intent; 20 identities, 1 refresh ceremony.
+
+**E5 overhead**: co-signing p50 15.4 ms end-to-end with A↔G over mutual TLS 1.3 (incl.
+share-bound auth) vs 0.02 ms local; signed message 503 B
 (unchanged); merchant reply proof 329 B, verify 0.04 ms.
 
 ## 5 Reproducibility (15%)
@@ -133,4 +160,5 @@ checkpoints is not implemented; A and G under one operator collapses to a single
 can still sign for lenient verifiers; in-envelope selection attacks (A-VIP) remain;
 software K_U; ceremony material not end-to-end encrypted to A/R (G leg is mTLS); trusted-dealer issuance (DKG = future work);
 merchant DIDs resolved via a fixed local table (stands in for DNS+TLS); device recovery time lock trades availability for
-safety; fixed Y links the user across verifiers (pairwise rerandomised keys = future work).
+safety; pairwise identities hide nothing at the network/metadata level (all live under
+the guard operator's host: anonymity set = its users; timing, IP, payment rails).
