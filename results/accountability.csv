@@ -5,7 +5,7 @@ signatures in user's log accepted (strict),100/100
 signatures in user's log accepted (lenient),100/100
 signatures outside user's log accepted (strict),0/100
 signatures outside user's log accepted (lenient),100/100
-"strict verify incl. receipt fetch, p50 ms (in-process G)",4.69
+"strict verify incl. receipt fetch, p50 ms (in-process G)",4.9
 "receipt size, bytes (median)",696.0
 "dispute bundle size, bytes (median)",3792.0
 "arbiter judge time, p50 ms",0.14

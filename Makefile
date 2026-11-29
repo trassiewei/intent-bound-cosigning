@@ -4,7 +4,7 @@ PY      := .venv/bin/python
 SIDECAR := sidecar/target/release/sidecar
 KEYS    := keys
 
-.PHONY: sidecar keys keys-force up down demo eval test test-rust test-py lint clean
+.PHONY: sidecar keys keys-force up down demo eval paper test test-rust test-py lint clean
 
 $(SIDECAR): $(wildcard sidecar/src/*.rs) sidecar/Cargo.toml
 	cd sidecar && cargo build --release
@@ -47,3 +47,9 @@ demo: up
 
 eval: $(SIDECAR)
 	$(PY) -m eval.run
+
+## The report: copies the figures from results/ and builds paper/main.pdf (needs TeX Live
+## with acmart, or upload paper/ to Overleaf).
+paper:
+	cp results/fig_revocation.pdf paper/figures/
+	cd paper && latexmk -pdf -interaction=nonstopmode main.tex

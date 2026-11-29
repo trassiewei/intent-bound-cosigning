@@ -501,7 +501,7 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
             sid, r.sid_g = r.sid_g, None        # one round-2 attempt per G session
             try:
                 share = sc.round2(sid, body.get("signing_package"), r.msg,
-                                  tweak=r.pseudonym.t if r.pseudonym else None)
+                                  tweak=r.pseudonym.tweak if r.pseudonym else None)
             except SidecarError as e:
                 reason = MESSAGE_MISMATCH if e.code in (
                     "message_mismatch", "commitment_mismatch", "bad_signing_package") else e.code

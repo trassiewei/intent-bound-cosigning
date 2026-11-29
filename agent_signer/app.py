@@ -53,8 +53,10 @@ class AgentSigner:
         return self.identities[verifier_id]
 
     @staticmethod
-    def _tweak(ident: dict) -> bytes | None:
-        return bytes.fromhex(ident["tweak_hex"]) if ident.get("tweak_hex") else None
+    def _tweak(ident: dict) -> tuple[bytes, bytes] | None:
+        if not ident.get("tweak_hex"):
+            return None
+        return bytes.fromhex(ident["tweak_hex"]), bytes.fromhex(ident["tweak_slope_hex"])
 
     def request_action(self, action: Any, verifier_id: str, tier: str | None = None) -> dict:
         ident = self.identity(verifier_id) if isinstance(verifier_id, str) else {}

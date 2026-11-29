@@ -1,14 +1,15 @@
 """G side of pairwise identities (see ibtc_common/pairwise.py for the construction).
 
-G keeps one registry entry per counterparty: the secret tweak t_c, the derived key Y_c and
-a *separate* transparency log. Separate logs matter: a shared Merkle root, a shared entry
+G keeps one registry entry per counterparty: the secret line g_c(z) = t_c + a_c·z, the
+derived key Y_c = Y + t_c·B and a *separate* transparency log. Separate logs matter: a shared Merkle root, a shared entry
 chain (`prev` hashes) or shared sequence numbers would let two counterparties link their
 customers by comparing what they were shown. Each pairwise log is a pure function of the
 main log (rebuilt on replay), and its checkpoint is signed with G's derived share
-s_G + t_c, verifiable under V_G + t_c·B, which the pairwise DID document publishes along
+s_G + g_c(2), verifiable under V_G + g_c(2)·B, which the pairwise DID document publishes along
 with the other derived verifying shares, so `checkpoint.verified_checkpoint` applies as is.
 
-The main (root) log records each registration with t_c. It is never published, only
+Nothing else may be shared either: no common offset on the verifying shares (pairwise.py)
+and no root expiry timestamp. The main (root) log records each registration with (t_c, a_c). It is never published, only
 committed to by the root checkpoint, so the link Y_c <-> Y is disclosed only by the user's
 device (`/v1/pseudonyms/link`) or inside a dispute bundle.
 
@@ -51,7 +52,8 @@ from .audit import AuditLog
 @dataclass
 class Pseudonym:
     counterparty: str
-    t: bytes
+    t: bytes            # g(0): Y_c = Y + t·B (disclosed in a link proof)
+    a: bytes            # slope of g: never disclosed; makes published shares unlinkable
     y: bytes
     did: str
     revoked: bool = False
@@ -65,6 +67,10 @@ class Pseudonym:
     def kid(self) -> str:
         return key_id(self.y)
 
+    @property
+    def tweak(self) -> tuple[bytes, bytes]:
+        return self.t, self.a
+
 
 class Registry:
     def __init__(self, root_did: str, y: bytes):
@@ -73,23 +79,23 @@ class Registry:
         self.by_cp: dict[str, Pseudonym] = {}
         self.by_kid: dict[str, Pseudonym] = {}
 
-    def _add(self, counterparty: str, t: bytes) -> Pseudonym:
+    def _add(self, counterparty: str, t: bytes, a: bytes) -> Pseudonym:
         y_c = shift(self.y, t)
-        p = Pseudonym(counterparty, t, y_c, pairwise_did(self.root_did, y_c))
+        p = Pseudonym(counterparty, t, a, y_c, pairwise_did(self.root_did, y_c))
         self.by_label[p.label] = self.by_cp[counterparty] = self.by_kid[p.kid] = p
         return p
 
     def create(self, counterparty: str) -> tuple[Pseudonym, dict]:
         """New pseudonym and the main-log event that records it."""
-        p = self._add(counterparty, new_tweak())
+        p = self._add(counterparty, new_tweak(), new_tweak())
         return p, {"t": "pseudonym", "pid": p.label, "counterparty": counterparty,
-                   "y": p.y.hex(), "tweak": p.t.hex()}
+                   "y": p.y.hex(), "tweak": p.t.hex(), "slope": p.a.hex()}
 
     def on_event(self, ev: dict, ts: int) -> None:
         """Mirror a main-log event into the pairwise registry / logs (live and replay)."""
         t = ev.get("t")
         if t == "pseudonym" and ev["pid"] not in self.by_label:
-            self._add(ev["counterparty"], bytes.fromhex(ev["tweak"]))
+            self._add(ev["counterparty"], bytes.fromhex(ev["tweak"]), bytes.fromhex(ev["slope"]))
         elif t == "signed" and ev.get("pid") in self.by_label:
             self.by_label[ev["pid"]].log.append({"t": "signed", "msg_h": ev["msg_h"]}, ts)
         elif t == "pseudonym_revoked" and ev.get("pid") in self.by_label:
@@ -122,7 +128,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             cp = p.log.checkpoint()
             k = (p.label, cp["size"], cp["root"], st.shares.get("G"))
             if k not in cp_sigs:
-                sig = sc.prove(checkpoint_message(p.did, cp["size"], cp["root"]), tweak=p.t)
+                sig = sc.prove(checkpoint_message(p.did, cp["size"], cp["root"]), tweak=p.tweak)
                 cp_sigs[k] = base64.b64encode(sig).decode()
             return {**cp, "sig": cp_sigs[k]}
 
@@ -169,7 +175,8 @@ def register(app: FastAPI, ctx: Any) -> None:
                 return JSONResponse({"status": "denied", "reason": "revoked"}, 403)
             # t_c goes to A (over mTLS): A needs it for its derived share. It reveals the
             # link Y_c <-> Y, which A (holder of s_A) is entitled to know anyway.
-            return {"mode": "pairwise", "did": p.did, "key_id": p.kid, "tweak_hex": p.t.hex()}
+            return {"mode": "pairwise", "did": p.did, "key_id": p.kid, "tweak_hex": p.t.hex(),
+                    "tweak_slope_hex": p.a.hex()}
 
     # ------------------------------------------------------------ public, per pseudonym
 
@@ -177,9 +184,11 @@ def register(app: FastAPI, ctx: Any) -> None:
     def did_json(label: str):
         p = lookup(label)
         with st.lock:
-            doc = did_document(p.did, p.y, status=status_of(p), valid_until=st.valid_until)
+            # No valid_until here: the root's exact expiry time would be the same in every
+            # pairwise document and link them. G still enforces expiry for all identities.
+            doc = did_document(p.did, p.y, status=status_of(p))
             doc["ibtc"]["checkpoint"] = signed_checkpoint(p)
-            doc["ibtc"]["shares"] = publish_shares(derive_shares(st.shares, p.t))
+            doc["ibtc"]["shares"] = publish_shares(derive_shares(st.shares, p.t, p.a))
         return doc
 
     @app.get("/p/{label}/v1/transparency/checkpoint")

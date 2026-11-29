@@ -20,9 +20,9 @@
 //! never loaded by a running service).
 //!
 //! Pairwise identities: round2, aggregate, prove and pubkey accept an optional
-//! `tweak_hex` (a scalar t). Every share is shifted by the same t (s_i + t), so the
-//! quorum signs under Y + t·B (Lagrange coefficients sum to 1) without any new keygen;
-//! verifying shares and Y are shifted by t·B. Refreshing or repairing the base shares
+//! `tweak_hex` / `tweak_slope_hex` (scalars t, a). Share i is shifted by g(i) = t + a·i, so
+//! the quorum signs under Y + t·B (g(0) = t) without any new keygen; verifying share i is
+//! shifted by g(i)·B. Refreshing or repairing the base shares
 //! therefore refreshes/repairs every derived identity at once.
 
 use std::collections::{BTreeMap, HashMap};
@@ -225,40 +225,62 @@ fn rebuild(kp: &frost::keys::KeyPackage) -> frost::keys::KeyPackage {
     )
 }
 
-fn tweak_of(req: &Value) -> Result<Option<Scalar>, ApiError> {
-    match req.get("tweak_hex").and_then(|v| v.as_str()) {
+/// A pairwise rerandomization: the random line g(z) = t + a·z. Party i's share moves by
+/// g(i), so the shares still interpolate (at 0) to x + t and the group key becomes Y + t·B.
+/// A per-party offset is what keeps derived identities unlinkable *with* published
+/// verifying shares: with one common offset, V_i' - Y' = V_i - Y would be identical for
+/// every identity of the same user.
+#[derive(Clone, Copy)]
+struct Tweak {
+    t: Scalar,
+    a: Scalar,
+}
+
+impl Tweak {
+    fn at(&self, id: &frost::Identifier) -> Scalar {
+        let n = PARTICIPANTS.iter().find(|(n, _)| *n == ident_name(id)).map(|(_, i)| *i).unwrap_or(0);
+        self.t + self.a * Scalar::from(n as u64)
+    }
+}
+
+fn scalar_field(req: &Value, k: &str) -> Result<Option<Scalar>, ApiError> {
+    match req.get(k).and_then(|v| v.as_str()) {
         None => Ok(None),
         Some(h) => {
             let b: [u8; 32] = hex::decode(h)
                 .ok()
                 .and_then(|v| v.try_into().ok())
                 .ok_or(ApiError::bad("bad_tweak"))?;
-            let t = Option::<Scalar>::from(Scalar::from_canonical_bytes(b))
-                .ok_or(ApiError::bad("bad_tweak"))?;
-            if t == Scalar::ZERO {
-                return Err(ApiError::bad("bad_tweak"));
-            }
-            Ok(Some(t))
+            Option::<Scalar>::from(Scalar::from_canonical_bytes(b))
+                .map(Some)
+                .ok_or(ApiError::bad("bad_tweak"))
         }
     }
 }
 
-fn shift_point(p: &[u8], t_b: &curve25519_dalek::edwards::EdwardsPoint) -> Result<Vec<u8>, ApiError> {
-    let a: [u8; 32] = p.try_into().map_err(|_| ApiError::bad("ser"))?;
-    let pt = CompressedEdwardsY(a).decompress().ok_or(ApiError::bad("ser"))?;
-    Ok((pt + t_b).compress().as_bytes().to_vec())
+fn tweak_of(req: &Value) -> Result<Option<Tweak>, ApiError> {
+    match scalar_field(req, "tweak_hex")? {
+        None => Ok(None),
+        Some(t) if t == Scalar::ZERO => Err(ApiError::bad("bad_tweak")),
+        Some(t) => Ok(Some(Tweak { t, a: scalar_field(req, "tweak_slope_hex")?.unwrap_or(Scalar::ZERO) })),
+    }
 }
 
-/// Public key package of the derived identity Y + t·B.
-fn tweak_pubkeys(pk: &frost::keys::PublicKeyPackage, t: &Scalar) -> Result<frost::keys::PublicKeyPackage, ApiError> {
-    let t_b = t * ED25519_BASEPOINT_TABLE;
+fn shift_point(p: &[u8], by: &Scalar) -> Result<Vec<u8>, ApiError> {
+    let a: [u8; 32] = p.try_into().map_err(|_| ApiError::bad("ser"))?;
+    let pt = CompressedEdwardsY(a).decompress().ok_or(ApiError::bad("ser"))?;
+    Ok((pt + by * ED25519_BASEPOINT_TABLE).compress().as_bytes().to_vec())
+}
+
+/// Public key package of the derived identity: Y + t·B, V_j + g(j)·B.
+fn tweak_pubkeys(pk: &frost::keys::PublicKeyPackage, tw: &Tweak) -> Result<frost::keys::PublicKeyPackage, ApiError> {
     let ser = |_| ApiError::bad("ser");
     let mut shares = BTreeMap::new();
     for (id, vs) in pk.verifying_shares() {
-        let b = shift_point(&vs.serialize().map_err(ser)?, &t_b)?;
+        let b = shift_point(&vs.serialize().map_err(ser)?, &tw.at(id))?;
         shares.insert(*id, frost::keys::VerifyingShare::deserialize(&b).map_err(ser)?);
     }
-    let y = shift_point(&pk.verifying_key().serialize().map_err(ser)?, &t_b)?;
+    let y = shift_point(&pk.verifying_key().serialize().map_err(ser)?, &tw.t)?;
     Ok(frost::keys::PublicKeyPackage::new(
         shares,
         frost::VerifyingKey::deserialize(&y).map_err(ser)?,
@@ -266,17 +288,17 @@ fn tweak_pubkeys(pk: &frost::keys::PublicKeyPackage, t: &Scalar) -> Result<frost
     ))
 }
 
-/// This party's key package for the derived identity: s_i + t, V_i + t·B, Y + t·B.
-fn tweak_key(kp: &frost::keys::KeyPackage, t: &Scalar) -> Result<frost::keys::KeyPackage, ApiError> {
-    let t_b = t * ED25519_BASEPOINT_TABLE;
+/// This party's key package for the derived identity: s_i + g(i), V_i + g(i)·B, Y + t·B.
+fn tweak_key(kp: &frost::keys::KeyPackage, tw: &Tweak) -> Result<frost::keys::KeyPackage, ApiError> {
     let ser = |_| ApiError::bad("ser");
+    let off = tw.at(kp.identifier());
     let s_bytes: [u8; 32] = kp.signing_share().serialize().try_into().map_err(|_| ApiError::bad("ser"))?;
     let s = Option::<Scalar>::from(Scalar::from_canonical_bytes(s_bytes)).ok_or(ApiError::bad("bad_share"))?;
-    let share = frost::keys::SigningShare::deserialize((s + t).as_bytes()).map_err(ser)?;
+    let share = frost::keys::SigningShare::deserialize((s + off).as_bytes()).map_err(ser)?;
     let vs = frost::keys::VerifyingShare::deserialize(
-        &shift_point(&kp.verifying_share().serialize().map_err(ser)?, &t_b)?).map_err(ser)?;
+        &shift_point(&kp.verifying_share().serialize().map_err(ser)?, &off)?).map_err(ser)?;
     let y = frost::VerifyingKey::deserialize(
-        &shift_point(&kp.verifying_key().serialize().map_err(ser)?, &t_b)?).map_err(ser)?;
+        &shift_point(&kp.verifying_key().serialize().map_err(ser)?, &tw.t)?).map_err(ser)?;
     Ok(frost::keys::KeyPackage::new(*kp.identifier(), share, vs, y, *kp.min_signers()))
 }
 
@@ -812,19 +834,25 @@ mod tests {
     #[test]
     fn tweaked_shares_sign_under_derived_identity() {
         let (kps, pk) = dealer();
-        let mut w = [0u8; 64];
-        OsRng.fill_bytes(&mut w);
-        let t = Scalar::from_bytes_mod_order_wide(&w);
-        let pk_t = tweak_pubkeys(&pk, &t).unwrap();
-        let a = tweak_key(&kps[0], &t).unwrap();
-        let g = tweak_key(&kps[1], &t).unwrap();
-        let sig = sign(&[&a, &g], &pk_t, b"m").unwrap();
-        pk_t.verifying_key().verify(b"m", &sig).unwrap();
-        assert!(pk.verifying_key().verify(b"m", &sig).is_err());
+        let rnd = || {
+            let mut w = [0u8; 64];
+            OsRng.fill_bytes(&mut w);
+            Scalar::from_bytes_mod_order_wide(&w)
+        };
+        let tw = Tweak { t: rnd(), a: rnd() };
+        let pk_t = tweak_pubkeys(&pk, &tw).unwrap();
+        let a = tweak_key(&kps[0], &tw).unwrap();
+        let g = tweak_key(&kps[1], &tw).unwrap();
+        let r = tweak_key(&kps[2], &tw).unwrap();
+        for pair in [[&a, &g], [&a, &r], [&g, &r]] {
+            let sig = sign(&pair, &pk_t, b"m").unwrap();
+            pk_t.verifying_key().verify(b"m", &sig).unwrap();
+            assert!(pk.verifying_key().verify(b"m", &sig).is_err());
+        }
         // Y_t = Y + t*B
         let y = CompressedEdwardsY(pk.verifying_key().serialize().unwrap().try_into().unwrap())
             .decompress().unwrap();
-        let y_t = (y + &t * ED25519_BASEPOINT_TABLE).compress();
+        let y_t = (y + &tw.t * ED25519_BASEPOINT_TABLE).compress();
         assert_eq!(pk_t.verifying_key().serialize().unwrap(), y_t.as_bytes().to_vec());
         // mixing a base share with a tweaked one fails
         assert!(sign(&[&kps[0], &g], &pk_t, b"m").is_err());

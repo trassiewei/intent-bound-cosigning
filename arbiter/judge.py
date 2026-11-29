@@ -32,8 +32,8 @@ def _sig_ok(pub: bytes, msg: bytes, sig_b64: str) -> bool:
         return False
 
 
-def judge(bundle: dict, m: dict, checkpoint: dict, root: tuple[str, bytes] | None = None
-          ) -> tuple[str, str]:
+def judge(bundle: dict, m: dict, checkpoint: dict, root: tuple[str, bytes] | None = None,
+          device: bytes | None = None) -> tuple[str, str]:
     """`checkpoint` is what the arbiter obtained independently (from the DID document);
     `root` = (root DID, Y) from that same document, needed for pairwise signatures."""
     cp = bundle.get("checkpoint", {})
@@ -75,6 +75,10 @@ def judge(bundle: dict, m: dict, checkpoint: dict, root: tuple[str, bytes] | Non
     if not keys:
         return "invalid_evidence", "no user-device key on record"
     ku = keys[-1][1]
+    # A malicious G could log a device key of its own; the user (the claimant) can pin
+    # theirs, and then nothing G logged can authorise on the user's behalf.
+    if device is not None and ku != device:
+        return "invalid_evidence", "device key on record is not the user's"
     for _, e in events:
         if e.get("t") == "human_approved" and e.get("rid") == s_ev["rid"] \
                 and e.get("msg_h") == msg_h:

@@ -45,7 +45,7 @@ Requirements: Linux/macOS, Rust stable (`rustup`), [`uv`](https://docs.astral.sh
 ```bash
 uv sync                 # Python deps (.venv)
 make keys               # FROST 2-of-3 shares (A, G, R) + group key Y, user-device key K_U
-make test               # Rust + Python tests (95)
+make test               # Rust + Python tests (96)
 make up                 # start every trust domain as a local process (ports below)
 make demo               # NLIP scenario: injection, look-alike merchant, agent compromise ->
                         # rotation, freeze, renewal, dispute, pairwise identities (~1 s)
@@ -105,10 +105,12 @@ verifier/       V library: PyNaCl verify + replay cache + did:web key pinning
 agents/         NLIP merchants (nlip_server apps) and the scripted travel agent
 baselines/      B1, B3, B4 and Ours behind one Signer interface
 eval/           attacks, budget probing, revocation, recovery, accountability, pairwise, latency
+paper/          the report (ACM sigconf, theorems with proofs in the appendix): `make paper`
 ```
 
-See `SPEC.md` for the design and `docs/IMPLEMENTATION_NOTES.md` for where the
-implementation made decisions the spec left open.
+See `paper/main.tex` for the design and security analysis (theorems, proofs in the
+appendix), `docs/IMPLEMENTATION_NOTES.md` for where the implementation made decisions the
+original spec (`SPEC.md`) left open, and `docs/RELATED_WORK.md` for reading notes.
 
 ## Simulated parts (stated in the report)
 

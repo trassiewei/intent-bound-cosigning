@@ -82,16 +82,29 @@ def test_each_counterparty_sees_a_different_identity(pw):
     assert verifier(s, AIR, GUARD_DID).verify(air["signed_message"], AIR).code == "unknown_key"
 
 
+def linkable_values(d):
+    """Everything in a DID document that could link it to another one: raw values and the
+    differences between published points (with a common offset, V_i - Y_c would be equal
+    across all identities of one user)."""
+    from nacl.bindings import crypto_core_ed25519_sub as sub
+    y = next(iter(keys_from_document(d, d["id"]).values()))
+    sh = {k: bytes.fromhex(v) for k, v in d["ibtc"]["shares"].items()}
+    out = {y.hex(), d["ibtc"]["key_id"], d["ibtc"]["checkpoint"]["root"],
+           d["ibtc"]["checkpoint"]["sig"], str(d["ibtc"].get("valid_until"))} - {"None"}
+    out |= {v.hex() for v in sh.values()}
+    out |= {sub(v, y).hex() for v in sh.values()}
+    out |= {sub(sh[i], sh[j]).hex() for i in sh for j in sh if i != j}
+    return out
+
+
 def test_documents_and_logs_share_nothing(pw):
     s = pw
     air, hotel = buy(s, AIR, "a1"), buy(s, HOTEL, "h1")
     da, dh, dr = doc(s, air["signer_did"]), doc(s, hotel["signer_did"]), doc(s, GUARD_DID)
 
-    def values(d):
-        out = {d["verificationMethod"][0]["publicKeyJwk"]["x"], d["ibtc"]["key_id"],
-               d["ibtc"]["checkpoint"]["root"], d["ibtc"]["checkpoint"]["sig"]}
-        return out | set(d["ibtc"]["shares"].values())
-    assert not values(da) & values(dh) and not values(da) & values(dr)
+    assert not linkable_values(da) & linkable_values(dh)
+    assert not linkable_values(da) & linkable_values(dr)
+    assert "valid_until" not in da["ibtc"] and "valid_until" not in dh["ibtc"]
     # Each pseudonym's log holds only its own events (size 1 each), not the user's history
     assert da["ibtc"]["checkpoint"]["size"] == dh["ibtc"]["checkpoint"]["size"] == 1
     assert dr["ibtc"]["checkpoint"]["size"] > 5

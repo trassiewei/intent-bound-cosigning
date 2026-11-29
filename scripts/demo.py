@@ -267,7 +267,7 @@ def main() -> int:
         cmd = ceremony._cmd("dispute", msg_h=msg_h)
         b = guard.post("/v1/disputes", json=ceremony.user_signed(dev, cmd)).json()["bundle"]
         cp = guard.get("/.well-known/did.json").json()["ibtc"]["checkpoint"]
-        verdict, why = judge(b, air_sm, cp)
+        verdict, why = judge(b, air_sm, cp, device=dev.pubkey)
         print(f"  user discloses ONE purchase to an arbiter ({len(b['records'])} records, "
               f"{len(json.dumps(b))} B): {G}{verdict}{X} — {why}")
         if verdict != "authorized_by_intent":
@@ -304,6 +304,7 @@ def pairwise_scene(dev: UserDevice) -> list[str]:
     import hashlib
 
     from fastapi.testclient import TestClient
+    from nacl.bindings import crypto_core_ed25519_sub as sub
 
     from agent_signer.app import AgentConfig, AgentSigner
     from arbiter.judge import judge
@@ -342,8 +343,14 @@ def pairwise_scene(dev: UserDevice) -> list[str]:
         v.enroll(sdid)          # the merchant account is bound to this pairwise DID
         ok = v.verify(dict(sm), did).ok
         doc = res.resolve(sdid)
-        views[did] = {sm["key_id"], sdid, doc["ibtc"]["checkpoint"]["root"],
-                      *doc["ibtc"]["shares"].values()}
+        yc = next(iter(keys_from_document(doc, sdid).values()))
+        sh = [bytes.fromhex(v) for v in doc["ibtc"]["shares"].values()]
+        # raw values and every difference between published points (a common offset
+        # would make V_i - Y_c identical across one user's identities)
+        views[did] = ({sm["key_id"], sdid, yc.hex(), doc["ibtc"]["checkpoint"]["root"],
+                       str(doc["ibtc"].get("valid_until"))} - {"None"}) \
+            | {v.hex() for v in sh} | {sub(v, yc).hex() for v in sh} \
+            | {sub(v, w).hex() for v in sh for w in sh if v != w}
         signed[did] = (sm, sdid, v)
         print(f"  {name:13} sees {sdid[:40]}…  key {sm['key_id'][:12]}…  "
               f"strict verify {G if ok else R}{ok}{X}")
@@ -363,7 +370,8 @@ def pairwise_scene(dev: UserDevice) -> list[str]:
           f"{G if ok else R}{ok}{X} (hotel account stays unlinked)")
     b = pg.post("/v1/disputes", json=ceremony.user_signed(
         dev, ceremony._cmd("dispute", msg_h=msg_h))).json()["bundle"]
-    verdict, why = judge(b, sm_air, res.resolve(root)["ibtc"]["checkpoint"], root=(root, y))
+    verdict, why = judge(b, sm_air, res.resolve(root)["ibtc"]["checkpoint"], root=(root, y),
+                         device=dev.pubkey)
     print(f"  dispute on the airline purchase: {G}{verdict}{X} —{why.split('(', 1)[-1][:-1]}")
     pg.post("/v1/pseudonyms/revoke", json=ceremony.user_signed(
         dev, ceremony._cmd("pseudonym_revoke", counterparty="did:web:hotel.example")))

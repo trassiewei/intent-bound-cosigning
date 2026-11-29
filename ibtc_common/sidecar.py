@@ -24,8 +24,11 @@ def _b64(b: bytes) -> str:
     return base64.b64encode(b).decode()
 
 
-def _tw(tweak: bytes | None) -> dict:
-    return {"tweak_hex": tweak.hex()} if tweak is not None else {}
+def _tw(tweak: tuple[bytes, bytes] | None) -> dict:
+    """Pairwise rerandomization (t, a): share i is shifted by t + a·i (pairwise.py)."""
+    if tweak is None:
+        return {}
+    return {"tweak_hex": tweak[0].hex(), "tweak_slope_hex": tweak[1].hex()}
 
 
 class _ShareOps:
@@ -43,7 +46,7 @@ class _ShareOps:
     def verifying_shares(self) -> dict[str, bytes]:
         return {k: bytes.fromhex(v) for k, v in self.info()["verifying_shares"].items()}
 
-    def prove(self, message: bytes, tweak: bytes | None = None) -> bytes:
+    def prove(self, message: bytes, tweak: tuple[bytes, bytes] | None = None) -> bytes:
         """Ed25519 proof with this share (or its pairwise-derived share s_i + t)."""
         body = {"message_b64": _b64(message), **_tw(tweak)}
         return base64.b64decode(self._call("prove", body)["signature_b64"])
@@ -93,14 +96,14 @@ class SidecarClient(_ShareOps):
                                                "message_b64": _b64(message)})["signing_package"]
 
     def round2(self, session_id: str, signing_package: Any, expected_message: bytes,
-               tweak: bytes | None = None) -> Any:
+               tweak: tuple[bytes, bytes] | None = None) -> Any:
         return self._post("/round2", {"session_id": session_id,
                                       "signing_package": signing_package,
                                       "expected_message_b64": _b64(expected_message),
                                       **_tw(tweak)})["signature_share"]
 
     def aggregate(self, signing_package: Any, shares: dict[str, Any],
-                  tweak: bytes | None = None) -> bytes:
+                  tweak: tuple[bytes, bytes] | None = None) -> bytes:
         r = self._post("/aggregate", {"signing_package": signing_package, "shares": shares,
                                       **_tw(tweak)})
         return base64.b64decode(r["signature_b64"])

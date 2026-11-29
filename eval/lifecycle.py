@@ -274,7 +274,7 @@ def accountability(a, g, keys: Path, n: int = 100) -> list[dict]:
             bundle_bytes.append(len(json.dumps(b)))
             cp = guard.get("/.well-known/did.json").json()["ibtc"]["checkpoint"]
             t = time.perf_counter()
-            verdicts.append(judge(b, sm, cp)[0])
+            verdicts.append(judge(b, sm, cp, device=dev.pubkey)[0])
             judge_ms.append((time.perf_counter() - t) * 1000)
     log_size = len(app.state.audit.entries)
     # Fork detection: a verifier that has seen the user's log is later shown a different
@@ -353,13 +353,18 @@ def pairwise(a, g, keys: Path, merchants: int = 20, n: int = 100) -> list[dict]:
                 "amount": {"value": 100 + i, "currency": "USD"}, "ref": f"o{i}"}
 
     def view(resolver, out):
-        """Everything a merchant learns about its customer: the signed message's key and
-        the customer's DID document (key, shares, checkpoint)."""
+        """Everything a merchant learns about its customer that could link: the signed
+        message's key, the DID, and from the DID document the key, expiry, checkpoint,
+        verifying shares and every difference between published points."""
+        from nacl.bindings import crypto_core_ed25519_sub as sub
         sm, did = out["signed_message"], out["signer_did"]
         doc = resolver.resolve(did)
-        return {sm["key_id"], did, doc["verificationMethod"][0]["publicKeyJwk"]["x"],
-                doc["ibtc"]["checkpoint"]["root"], doc["ibtc"]["checkpoint"]["sig"],
-                *doc["ibtc"]["shares"].values()}
+        y = next(iter(keys_from_document(doc, did).values()))
+        sh = [bytes.fromhex(v) for v in doc["ibtc"]["shares"].values()]
+        return ({sm["key_id"], did, y.hex(), doc["ibtc"]["checkpoint"]["root"],
+                 doc["ibtc"]["checkpoint"]["sig"], str(doc["ibtc"].get("valid_until"))}
+                - {"None"}) | {v.hex() for v in sh} | {sub(v, y).hex() for v in sh} \
+            | {sub(v, w).hex() for v in sh for w in sh if v != w}
 
     rows, linked, lat = [], {}, {}
     for mode in (False, True):
@@ -419,7 +424,7 @@ def pairwise(a, g, keys: Path, merchants: int = 20, n: int = 100) -> list[dict]:
                 {"metric": "pairwise: link proof verify, us", "value": round(link_us, 1)},
                 {"metric": "pairwise: link proof valid", "value": ok},
                 {"metric": "pairwise: dispute verdict",
-                 "value": judge(b, sm, cp, root=(GUARD_DID, y))[0]},
+                 "value": judge(b, sm, cp, root=(GUARD_DID, y), device=dev.pubkey)[0]},
                 {"metric": "pairwise: identities kept by G / share refreshes needed",
                  "value": f"{len(app.state.pseudonyms.by_label)} / 1"},
             ]

@@ -1,12 +1,17 @@
 """Pairwise agent identities: one FROST sharing, one unlinkable identity per counterparty.
 
-For counterparty c, G draws a secret scalar t_c and the quorum signs under
+For counterparty c, G draws a secret random line g_c(z) = t_c + a_c·z. Share i moves to
+s_i + g_c(i); the shares still interpolate at 0 to x + t_c, so the quorum signs under
 
-    Y_c = Y + t_c·B          (shares s_i + t_c; Lagrange coefficients sum to 1)
+    Y_c = Y + t_c·B          with verifying shares  V_i + g_c(i)·B
 
-with no new key generation. Each counterparty sees a different did:web identity, key and
-transparency log; without t_c, telling whether Y_c and Y_c' belong to the same user is
-the DDH problem. On dispute (or when the user wants to prove "this account is mine"),
+with no new key generation. Each counterparty sees a different did:web identity, key,
+verifying shares and transparency log. Because (t_c, a_c) are uniform, the published tuple
+(Y_c, V_A', V_G', V_R') is a uniformly random consistent tuple, independent of Y and of
+every other identity: unlinkability is information-theoretic for the published keys.
+
+A common offset (every share + t_c) would NOT do: V_i' - Y_c = V_i - Y would then be the
+same for every identity of one user, linking them all. On dispute (or when the user wants to prove "this account is mine"),
 disclosing t_c proves Y_c - Y = t_c·B, so whoever can sign under Y_c is exactly the
 quorum that controls Y: signatures under Y_c are attributable to Y.
 
@@ -31,6 +36,8 @@ import secrets
 from nacl.bindings import (
     crypto_core_ed25519_add,
     crypto_core_ed25519_is_valid_point,
+    crypto_core_ed25519_scalar_add,
+    crypto_core_ed25519_scalar_mul,
     crypto_core_ed25519_scalar_reduce,
     crypto_core_ed25519_sub,
     crypto_scalarmult_ed25519_base_noclamp,
@@ -56,9 +63,18 @@ def shift(point: bytes, t: bytes) -> bytes:
     return crypto_core_ed25519_add(point, crypto_scalarmult_ed25519_base_noclamp(t))
 
 
-def derive_shares(shares: dict[str, bytes], t: bytes) -> dict[str, bytes]:
-    """Verifying shares of the derived identity: V_i + t·B (still a sharing of Y_c)."""
-    return {k: shift(v, t) for k, v in shares.items()}
+PARTY_INDEX = {"A": 1, "G": 2, "R": 3}
+
+
+def offset(t: bytes, a: bytes, party: str) -> bytes:
+    """g(i) = t + a·i for the party's FROST index i."""
+    i = PARTY_INDEX[party].to_bytes(32, "little")
+    return crypto_core_ed25519_scalar_add(t, crypto_core_ed25519_scalar_mul(a, i))
+
+
+def derive_shares(shares: dict[str, bytes], t: bytes, a: bytes) -> dict[str, bytes]:
+    """Verifying shares of the derived identity: V_i + g(i)·B (a sharing of Y_c)."""
+    return {k: shift(v, offset(t, a, k)) for k, v in shares.items()}
 
 
 def label_of(y_c: bytes) -> str:

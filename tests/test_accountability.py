@@ -106,3 +106,14 @@ def test_dispute_needs_the_user(system):
     body = ceremony.user_signed(UserDevice.generate(),
                                 ceremony._cmd("dispute", system.clock, msg_h=msg_h))
     assert system.guard.post("/v1/disputes", json=body).status_code == 403
+
+
+def test_arbiter_pins_the_users_device_key(system):
+    """A guard that logged a device key of its own cannot win a dispute for it."""
+    from user_device.device import UserDevice
+    sm = system.agent.request_action(payment(48900), AIR)["signed_message"]
+    bundle = dispute(system, sm).json()["bundle"]
+    cp = checkpoint_from_did(system)
+    assert judge(bundle, sm, cp, device=system.device.pubkey)[0] == "authorized_by_intent"
+    other = UserDevice.generate().pubkey
+    assert judge(bundle, sm, cp, device=other)[0] == "invalid_evidence"
