@@ -253,8 +253,15 @@ def test_one_refresh_rotates_every_pseudonym(fresh_pw):
     s = fresh_pw
     air, hotel = buy(s, AIR, "a1"), buy(s, HOTEL, "h1")
     va, vh = verifier(s, AIR, air["signer_did"]), verifier(s, HOTEL, hotel["signer_did"])
-    before = {d: doc(s, d) for d in (air["signer_did"], hotel["signer_did"])}
+    before = {d: doc(s, d) for d in (air["signer_did"], hotel["signer_did"], GUARD_DID)}
     assert ceremony.refresh(s.guard, s.device, s.a_sidecar, s.r, clock=s.clock)["ok"]
+    # Unlinkable across the refresh too: how each document's shares moved must differ
+    # (a common move a_r*i*B would link every identity of the user, and the root).
+    from nacl.bindings import crypto_core_ed25519_sub as sub
+    moves = {d: sub(bytes.fromhex(doc(s, d)["ibtc"]["shares"]["A"]),
+                    bytes.fromhex(old["ibtc"]["shares"]["A"])) for d, old in before.items()}
+    assert len(set(moves.values())) == 3
+    before.pop(GUARD_DID)
     for d, old in before.items():
         new = doc(s, d)
         assert new["verificationMethod"] == old["verificationMethod"]      # same Y_c

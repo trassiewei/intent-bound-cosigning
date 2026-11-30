@@ -181,6 +181,8 @@ def register(app: FastAPI, ctx: Any) -> None:
             log({"t": "shares_rotated", "cid": cid, "op": c["op"],
                  "old": {k: fingerprint(v) for k, v in old.items()},
                  "new": {k: fingerprint(v) for k, v in new.items()}})
+            if ctx.reg.by_label:          # keep pairwise identities unlinkable across refresh
+                log(ctx.reg.reslope())
             st.ceremony = None
             return {"ok": True, "shares": {k: fingerprint(v) for k, v in new.items()}}
 

@@ -117,3 +117,21 @@ def test_arbiter_pins_the_users_device_key(system):
     assert judge(bundle, sm, cp, device=system.device.pubkey)[0] == "authorized_by_intent"
     other = UserDevice.generate().pubkey
     assert judge(bundle, sm, cp, device=other)[0] == "invalid_evidence"
+
+
+def test_arbiter_checks_payee_class_against_registry(sidecars):
+    """An entry that allows a payee *class* covers a payee only if the registry says so."""
+    from tests.conftest import LENIENT, System
+    s = System(sidecars, with_intent=False, policy=LENIENT)
+    env = {"intent_id": "int-cls", "window": {"nbf": int(s.clock()) - 100,
+                                              "exp": int(s.clock()) + 3600},
+           "allowed": [{"type": "payment", "payee_class": "airline",
+                        "max_total": {"value": 60000, "currency": "USD"}, "max_count": 1}]}
+    s.submit_intent(env)
+    sm = s.agent.request_action(payment(48900), AIR)["signed_message"]
+    bundle = dispute(s, sm).json()["bundle"]
+    cp = checkpoint_from_did(s)
+    assert judge(bundle, sm, cp, registry=s.cfg.payees)[0] == "authorized_by_intent"
+    assert judge(bundle, sm, cp)[0] == "unauthorized"
+    lying = {AIR: {"name": "Example Air", "class": "retail"}}
+    assert judge(bundle, sm, cp, registry=lying)[0] == "unauthorized"

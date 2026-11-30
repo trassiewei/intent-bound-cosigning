@@ -1,4 +1,4 @@
 scheme,operation,n,p50_ms,max_ms,identity_changed,verifier_actions,stolen_share_usable_after,verifier_still_accepts
-Ours,proactive refresh,10,41.9,52.1,False,0,False,True
-Ours,replace compromised A (repair+refresh),10,61.4,63.1,False,0,False,True
+Ours,proactive refresh,10,52.1,52.7,False,0,False,True
+Ours,replace compromised A (repair+refresh),10,75.0,75.9,False,0,False,True
 key-on-platform,re-key + update DID doc,0,,,True,1 re-fetch per verifier (or re-registration if pinned),until each verifier refreshes (see E1),after refresh

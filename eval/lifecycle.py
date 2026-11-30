@@ -424,7 +424,8 @@ def pairwise(a, g, keys: Path, merchants: int = 20, n: int = 100) -> list[dict]:
                 {"metric": "pairwise: link proof verify, us", "value": round(link_us, 1)},
                 {"metric": "pairwise: link proof valid", "value": ok},
                 {"metric": "pairwise: dispute verdict",
-                 "value": judge(b, sm, cp, root=(GUARD_DID, y), device=dev.pubkey)[0]},
+                 "value": judge(b, sm, cp, root=(GUARD_DID, y), device=dev.pubkey,
+                                registry=payees)[0]},
                 {"metric": "pairwise: identities kept by G / share refreshes needed",
                  "value": f"{len(app.state.pseudonyms.by_label)} / 1"},
             ]

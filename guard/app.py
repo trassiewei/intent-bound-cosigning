@@ -99,6 +99,7 @@ class SignRequest:
     tier_human: bool = False
     created: float = 0.0
     pseudonym: Any = None         # pairwise identity signing this request (None: Y)
+    tweak: tuple | None = None    # its (t, a) snapshot: A and G must use the same one
 
 
 class GuardState:
@@ -254,6 +255,11 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
                 st.shares, "A"):
             return raw, JSONResponse({"status": "denied", "reason": "agent_auth_failed"}, 401)
         return raw, None
+
+    def tweak_fields(r: SignRequest) -> dict:
+        if r.tweak is None:
+            return {}
+        return {"tweak_hex": r.tweak[0].hex(), "tweak_slope_hex": r.tweak[1].hex()}
 
     def g_round1(r: SignRequest) -> None:
         r.sid_g, r.commitments_g = sc.round1()
@@ -417,7 +423,8 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
             d = engine.evaluate(m, st.intents, now(), False, key_id=p.kid if p else kid)
             rid = secrets.token_urlsafe(16)
             r = SignRequest(rid, m, msg, status="denied", reason=d.reason,
-                            reservation=d.reservation, created=cfg.clock(), pseudonym=p)
+                            reservation=d.reservation, created=cfg.clock(), pseudonym=p,
+                            tweak=p.tweak if p else None)
             if d.kind == DENY:
                 log({"t": "deny", "msg_h": msg_h, "reason": d.reason})
                 return JSONResponse({"status": "denied", "reason": d.reason}, 403)
@@ -432,7 +439,8 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
                 except SidecarError:
                     release(r, "denied", "sidecar_error")
                     return JSONResponse({"status": "denied", "reason": "sidecar_error"}, 503)
-                return {"status": "approved", "request_id": rid, "commitments": r.commitments_g}
+                return {"status": "approved", "request_id": rid, "commitments": r.commitments_g,
+                        **tweak_fields(r)}
             assert d.kind == HUMAN
             pending = sum(1 for x in st.requests.values() if x.status == "pending_human")
             if pending >= cfg.policy["human"]["max_pending"]:   # Q3: approval bombing
@@ -470,6 +478,7 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
                 if r.sid_g is None:   # human-approved: round 1 happens now, nonce fresh
                     g_round1(r)
                 out["commitments"] = r.commitments_g
+                out.update(tweak_fields(r))
             return out
 
     @app.post("/v1/sign-requests/{rid}/round2")
@@ -501,7 +510,7 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
             sid, r.sid_g = r.sid_g, None        # one round-2 attempt per G session
             try:
                 share = sc.round2(sid, body.get("signing_package"), r.msg,
-                                  tweak=r.pseudonym.tweak if r.pseudonym else None)
+                                  tweak=r.tweak)
             except SidecarError as e:
                 reason = MESSAGE_MISMATCH if e.code in (
                     "message_mismatch", "commitment_mismatch", "bad_signing_package") else e.code
@@ -647,7 +656,7 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
     from .lifecycle import register as register_lifecycle
     register_lifecycle(app, SimpleNamespace(
         st=st, sc=sc, cfg=cfg, log=log, now=now, verify_user_cmd=verify_user_cmd,
-        apply_pending_device=apply_pending_device, validity=validity))
+        apply_pending_device=apply_pending_device, validity=validity, reg=reg))
     from .pairwise import register as register_pairwise
     register_pairwise(app, SimpleNamespace(
         st=st, sc=sc, cfg=cfg, reg=reg, pairwise=pairwise, log=log, audit=audit,

@@ -28,6 +28,11 @@ class AgentConfig:
     clock: Callable[[], float] = time.time
 
 
+def _tweak_of(body: dict) -> dict:
+    """The pairwise (t, a) G uses for this very request (slopes change on refresh)."""
+    return {k: body[k] for k in ("tweak_hex", "tweak_slope_hex") if k in body}
+
+
 class AgentSigner:
     """Coordinator logic, usable in-process (eval scripts) or behind the HTTP app."""
 
@@ -80,7 +85,7 @@ class AgentSigner:
             return {"status": "denied", "reason": body.get("reason", f"http_{r.status_code}")}
         sid_a, comm_a = self.sc.round1()
         return self._finish(body["request_id"], m, msg, sid_a, comm_a, body["commitments"],
-                            ident)
+                            {**ident, **_tweak_of(body)})
 
     def complete(self, request_id: str) -> dict:
         """Continue a human-approved request (poll result of GET /v1/sign-requests/{id})."""
@@ -99,7 +104,7 @@ class AgentSigner:
         self.pending.pop(request_id, None)
         sid_a, comm_a = self.sc.round1()   # fresh nonce: human latency exceeds nonce TTL
         return self._finish(request_id, m, signing_bytes(m), sid_a, comm_a, body["commitments"],
-                            ident)
+                            {**ident, **_tweak_of(body)})
 
     def _finish(self, rid: str, m: dict, msg: bytes, sid_a: str, comm_a: Any,
                 comm_g: Any, ident: dict) -> dict:

@@ -91,6 +91,13 @@ class Registry:
         return p, {"t": "pseudonym", "pid": p.label, "counterparty": counterparty,
                    "y": p.y.hex(), "tweak": p.t.hex(), "slope": p.a.hex()}
 
+    def reslope(self) -> dict:
+        """Main-log event giving every identity a fresh slope. Run after each share refresh:
+        otherwise every pairwise verifying share would move by the same a_r·i·B, and two
+        merchants comparing a document before and after the refresh could link them."""
+        return {"t": "pseudonyms_resloped",
+                "slopes": {pid: new_tweak().hex() for pid in self.by_label}}
+
     def on_event(self, ev: dict, ts: int) -> None:
         """Mirror a main-log event into the pairwise registry / logs (live and replay)."""
         t = ev.get("t")
@@ -98,6 +105,10 @@ class Registry:
             self._add(ev["counterparty"], bytes.fromhex(ev["tweak"]), bytes.fromhex(ev["slope"]))
         elif t == "signed" and ev.get("pid") in self.by_label:
             self.by_label[ev["pid"]].log.append({"t": "signed", "msg_h": ev["msg_h"]}, ts)
+        elif t == "pseudonyms_resloped":
+            for pid, a in ev["slopes"].items():
+                if pid in self.by_label:
+                    self.by_label[pid].a = bytes.fromhex(a)
         elif t == "pseudonym_revoked" and ev.get("pid") in self.by_label:
             p = self.by_label[ev["pid"]]
             if not p.revoked:

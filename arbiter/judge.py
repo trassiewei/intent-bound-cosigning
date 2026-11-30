@@ -33,7 +33,7 @@ def _sig_ok(pub: bytes, msg: bytes, sig_b64: str) -> bool:
 
 
 def judge(bundle: dict, m: dict, checkpoint: dict, root: tuple[str, bytes] | None = None,
-          device: bytes | None = None) -> tuple[str, str]:
+          device: bytes | None = None, registry: dict | None = None) -> tuple[str, str]:
     """`checkpoint` is what the arbiter obtained independently (from the DID document);
     `root` = (root DID, Y) from that same document, needed for pairwise signatures."""
     cp = bundle.get("checkpoint", {})
@@ -98,6 +98,11 @@ def judge(bundle: dict, m: dict, checkpoint: dict, root: tuple[str, bytes] | Non
                 return "unauthorized", "envelope not signed by the user's device"
             a, entry = m["action"], it["allowed"][e["idx"]]
             cp_ = a.get("payee") or a.get("merchant") or {}
+            # A class-based entry can only be checked against the payee registry the user
+            # relies on; without it the arbiter cannot say the user authorised this payee.
+            if "payee_class" in entry and (registry is None or registry.get(
+                    cp_.get("id"), {}).get("class") != entry["payee_class"]):
+                return "unauthorized", "payee class not established for this payee"
             fits = (a["type"] == entry["type"]
                     and a["amount"]["currency"] == entry["max_total"]["currency"]
                     and a["amount"]["value"] <= entry["max_total"]["value"]

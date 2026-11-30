@@ -45,7 +45,7 @@ Requirements: Linux/macOS, Rust stable (`rustup`), [`uv`](https://docs.astral.sh
 ```bash
 uv sync                 # Python deps (.venv)
 make keys               # FROST 2-of-3 shares (A, G, R) + group key Y, user-device key K_U
-make test               # Rust + Python tests (96)
+make test               # Rust + Python tests (97)
 make up                 # start every trust domain as a local process (ports below)
 make demo               # NLIP scenario: injection, look-alike merchant, agent compromise ->
                         # rotation, freeze, renewal, dispute, pairwise identities (~1 s)
