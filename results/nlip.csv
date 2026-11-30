@@ -1,0 +1,11 @@
+metric,value
+"NLIP quote request, bytes (IBTC / plain NLIP)",335 / 76
+"NLIP offer reply, bytes (IBTC / plain NLIP)",899 / 107
+"NLIP signed action, bytes (IBTC / plain NLIP)",813 / 65
+"NLIP order result, bytes (IBTC / plain NLIP)",701 / 68
+"NLIP round trips per purchase (quote, submit)",2
+agent-to-guard HTTP calls per auto-tier signature,2
+"quote incl. counterparty authentication, p50 ms",1.61
+"co-signing (A+G, FROST), p50 ms",6.57
+"submit incl. strict verification and signed result, p50 ms",7.93
+"whole purchase, p50 ms",16.08
