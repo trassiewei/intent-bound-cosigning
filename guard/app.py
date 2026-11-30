@@ -409,6 +409,8 @@ def create_app(cfg: GuardConfig | None = None, sidecar: SidecarClient | None = N
                 return JSONResponse({"status": "denied", "reason": b}, 403)
             msg_h = hashlib.sha256(msg).hexdigest()
             # Which identity signs: Y, or the pairwise Y_c bound to exactly this verifier.
+            # Proof invariant C1 (paper, Thm. multi-identity): the identity is fixed here,
+            # before G's round-1 commitment exists. Do not let round 1 precede this choice.
             p = reg.by_kid.get(m.get("key_id")) if isinstance(m.get("key_id"), str) else None
             why = None
             if p is not None and p.revoked:

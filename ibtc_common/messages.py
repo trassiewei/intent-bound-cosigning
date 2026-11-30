@@ -39,7 +39,10 @@ def unsigned(m: dict) -> dict:
 
 
 def signing_bytes(m: dict) -> bytes:
-    """The exact bytes FROST signs: JCS(all fields except sig)."""
+    """The exact bytes FROST signs: JCS(all fields except sig).
+
+    Proof invariant C2: these always start with '{' (a JCS object), so they can never equal
+    the 0x00-prefixed strings the multi-identity reduction uses."""
     return jcs(unsigned(m))
 
 
