@@ -107,8 +107,10 @@ REVOKE_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4"]   # fixe
 
 def revocation(series: list[dict], out: Path) -> None:
     """Cumulative forged signatures an honest verifier accepts after the user revokes."""
-    fig, ax = plt.subplots(figsize=(5.6, 3.0), facecolor=SURFACE)
+    # Drawn at one-column width (3.4 in) so 7 pt text stays 7 pt in the paper.
+    fig, ax = plt.subplots(figsize=(3.4, 2.25), facecolor=SURFACE)
     _style(ax)
+    ax.tick_params(labelsize=7)
     # Policies with identical outcomes share one line (and one label).
     merged: list[dict] = []
     for s in [x for x in series if x["scheme"] != "Ours"] + \
@@ -123,17 +125,23 @@ def revocation(series: list[dict], out: Path) -> None:
         xs = [t / 60 for t in s["t"]]
         ys = s["accepted"]
         ax.plot(xs, ys, color=color, linewidth=2)
-        label = ("Ours: G stops co-signing" if s["scheme"] == "Ours"
-                 else f"key on platform, {s['policy']}")
-        ax.text(xs[-1] + 2, max(ys[-1], 0), f"{label}  ({ys[-1]:,})",
-                color=INK, fontsize=6.5, va="center")
+        if s["scheme"] == "Ours":
+            label, y, va = "ours, any verifier policy (0)", 0.15, "bottom"
+        else:
+            pol = s["policy"].replace("ttl=", "cache TTL ").replace(
+                "soft-fail (status blocked)", "soft-fail")
+            # The rising curve is labelled above its end, plateaus just below the line.
+            rising = ys[-1] > ys[len(ys) // 2]
+            label = f"platform key, {pol} ({ys[-1]:,})"
+            y, va = (ys[-1] * 1.35, "bottom") if rising else (ys[-1] / 1.35, "top")
+        ax.text(119, y, label, color=INK, fontsize=7, ha="right", va=va)
     ax.set_yscale("symlog", linthresh=1)
-    ax.set_ylim(-0.2, 30000)
+    ax.set_ylim(-0.2, 60000)
     ax.set_yticks([0, 1, 10, 100, 1000, 10000], ["0", "1", "10", "100", "1k", "10k"])
-    ax.set_xlim(0, 120 + 95)
+    ax.set_xlim(0, 120)
     ax.set_xticks(range(0, 121, 30))
-    ax.set_xlabel("minutes after the user revokes the agent identity", color=INK2, fontsize=8)
-    ax.set_ylabel("forged signatures accepted (log)", color=INK2, fontsize=8)
+    ax.set_xlabel("minutes after the user revokes", color=INK2, fontsize=7.5)
+    ax.set_ylabel("forged signatures accepted", color=INK2, fontsize=7.5)
     ax.yaxis.grid(True, color=GRID, linewidth=0.6)
     ax.set_axisbelow(True)
     fig.tight_layout()
