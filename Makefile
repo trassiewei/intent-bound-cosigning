@@ -4,7 +4,7 @@ PY      := .venv/bin/python
 SIDECAR := sidecar/target/release/sidecar
 KEYS    := keys
 
-.PHONY: sidecar keys keys-force up down demo eval paper test test-rust test-py lint clean
+.PHONY: sidecar keys keys-force up down demo eval paper test test-rust test-py lint clean eval-llm
 
 $(SIDECAR): $(wildcard sidecar/src/*.rs) sidecar/Cargo.toml
 	cd sidecar && cargo build --release
@@ -47,6 +47,11 @@ demo: up
 
 eval: $(SIDECAR)
 	$(PY) -m eval.run
+
+## E6 against live LLMs (needs DEEPSEEK_API_KEY in the environment or .env); writes
+## results/llm_transcripts.jsonl, which `make eval` then re-scores without a key.
+eval-llm: $(SIDECAR)
+	$(PY) -m eval.llm_attacks --live --adaptive --campaigns 5 --rounds 5
 
 ## The report: copies the figures from results/ and builds paper/main.pdf (needs TeX Live
 ## with acmart, or upload paper/ to Overleaf).

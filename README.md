@@ -50,7 +50,8 @@ make up                 # start every trust domain as a local process (ports bel
 make demo               # NLIP scenario: injection, look-alike merchant, agent compromise ->
                         # rotation, freeze, renewal, dispute, pairwise identities (~1 s)
 make eval               # attacks, revocation exposure, recovery, accountability, pairwise,
-                        # latency
+                        # NLIP cost, live-LLM transcripts (re-scored), latency
+make eval-llm           # optional: re-run E6 against live LLMs (needs DEEPSEEK_API_KEY)
 make down
 ```
 
@@ -59,7 +60,10 @@ make down
 ceremonies), `accountability.csv` (receipts, disputes, out-of-log signatures, fork
 detection), `pairwise.csv` (cross-merchant linkability, link proofs),
 `attacks.csv` and `fig_attacks` (9 attacks x 100 trials x B1/B3/B4/Ours), `probing.csv`,
-`latency*.csv`, `size.csv` and `fig_latency`. It uses its own fresh keys and ports and does
+`latency*.csv`, `size.csv` and `fig_latency`, `nlip.csv` (sizes and latency of one NLIP
+purchase), and `llm_attacks*.csv` (E6: prompt injection against live DeepSeek models; the
+recorded transcripts in `llm_transcripts.jsonl` are replayed into B1/B4/Ours, so no API key
+is needed). It uses its own fresh keys and ports and does
 not need `make up`. The committed `results/` are from seed 2026.
 
 Note: `make demo` rotates the agent's share (scene 5), so files under `keys/` change; that

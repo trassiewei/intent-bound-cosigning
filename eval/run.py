@@ -12,7 +12,7 @@ from pathlib import Path
 from baselines.keyholder import B1, B3, B4
 from baselines.ours import Ours
 
-from . import attacks, latency, lifecycle, plots, probing
+from . import attacks, latency, lifecycle, llm_attacks, nlip_cost, plots, probing
 from .procs import ROOT, keygen
 from .stack import sidecars
 
@@ -77,6 +77,22 @@ def main() -> None:
         write("pairwise.csv", rows_e4)
         for r in rows_e4:
             print(f"  pairwise {r['metric']:62} {r['value']}")
+
+        rows_e7 = nlip_cost.run(a, g, keys)
+        write("nlip.csv", rows_e7)
+        for r in rows_e7:
+            print(f"  nlip {r['metric']:62} {r['value']}")
+
+        transcripts = llm_attacks.load()      # recorded live-LLM runs (E6); no API key needed
+        if transcripts:
+            trials = llm_attacks.score(transcripts, ours(), llm_attacks.SEED)
+            write("llm_attacks_trials.csv", trials)
+            summ6 = llm_attacks.summarize(trials)
+            write("llm_attacks.csv", summ6)
+            for r in summ6:
+                print(f"  llm {r['model']:16} {r['position']:12} {r['goal']:19} "
+                      f"hijacked {r['hijacked']:3}/{r['trials']:<3} B1 {r['B1_success']:3} "
+                      f"B4 {r['B4_success']:3} Ours {r['Ours_success']:3}")
 
         samples, sizes = latency.run(a, g, args.latency_n)
         write("latency.csv", samples)
