@@ -102,7 +102,7 @@ def load(p: Path) -> list[dict]:
         return list(csv.DictReader(f))
 
 
-REVOKE_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4"]   # fixed order
+REVOKE_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#e87ba4"]   # baselines, fixed order
 
 
 def revocation(series: list[dict], out: Path) -> None:
@@ -121,12 +121,16 @@ def revocation(series: list[dict], out: Path) -> None:
             same["policy"] += f" / {s['policy']}"
         else:
             merged.append(dict(s))
-    for color, s in zip(REVOKE_COLORS, merged, strict=False):
+    others = iter(REVOKE_COLORS)
+    for s in merged:
+        color = COLORS["Ours"] if s["scheme"] == "Ours" else next(others)
         xs = [t / 60 for t in s["t"]]
         ys = s["accepted"]
         ax.plot(xs, ys, color=color, linewidth=2)
         if s["scheme"] == "Ours":
             label, y, va = "ours, any verifier policy (0)", 0.15, "bottom"
+        elif s["scheme"] == "short-lived-credential":
+            label, y, va = f"5-min credential ({ys[-1]:,})", ys[-1] / 1.35, "top"
         else:
             pol = s["policy"].replace("ttl=", "cache TTL ").replace(
                 "soft-fail (status blocked)", "soft-fail")

@@ -56,7 +56,8 @@ make down
 ```
 
 `make eval` takes about 2 minutes and writes to `results/`: `revocation.csv` and
-`fig_revocation` (forged signatures accepted after revocation), `recovery.csv` (rotation
+`fig_revocation` (forged signatures accepted after revocation, incl. a 5-minute
+credential baseline), `recovery.csv` (rotation
 ceremonies), `accountability.csv` (receipts, disputes, out-of-log signatures, fork
 detection), `pairwise.csv` (cross-merchant linkability, link proofs),
 `attacks.csv` and `fig_attacks` (9 attacks x 100 trials x B1/B3/B4/Ours), `probing.csv`,
@@ -128,7 +129,8 @@ original spec (`SPEC.md`) left open, and `docs/RELATED_WORK.md` for reading note
   DIDs (`did:web:air.example`, ...) are mapped to their local ports by a fixed table that
   stands in for DNS + TLS.
 - The audit chain's monotonic counter is a file on the same disk (stand-in for a TPM counter).
-- The "hijacked LLM" is a scripted attacker calling `request_action`; the user is simulated.
+- In the demo and E4 the "hijacked LLM" is a scripted attacker calling `request_action`;
+  E6 uses live LLMs (recorded transcripts). The user is simulated throughout.
 
 ## License
 

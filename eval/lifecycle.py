@@ -9,6 +9,10 @@ E1 revocation exposure: after the user revokes the agent identity at t=0, an att
      field): new signatures keep verifying until the verifier refreshes the document.
      Simulated with the same Verifier code and several refresh policies, including
      soft-fail (keep the cached key when the status fetch fails / is blocked).
+   - Short-lived credential: the platform key is certified by an issuer for 5 minutes at
+     a time and there is no status check; revoking stops issuance, but the credential the
+     attacker already holds (worst case: issued just before t=0) stays valid until it
+     expires.
 E2 compromise recovery: wall time of the refresh / rotate-agent ceremonies on the real
    sidecars, and what verifiers have to do (nothing) — vs re-keying a platform key.
 E3 accountability: receipt and dispute-bundle cost; strict-receipt verifiers vs
@@ -25,6 +29,7 @@ import time
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+from nacl.exceptions import BadSignatureError
 from nacl.signing import SigningKey
 
 from agent_signer.app import AgentConfig, AgentSigner
@@ -45,6 +50,7 @@ GUARD_DID = "did:web:localhost%3A8100"
 AGENT_DID = "did:web:agent.example"
 T0 = 1795300000
 HORIZON = 2 * 3600
+CRED_LIFETIME = 300          # short-lived credential baseline (5 minutes)
 
 
 class Clock:
@@ -167,6 +173,39 @@ def revocation_exposure(a, g, keys: Path) -> tuple[list[dict], list[dict]]:
                      "note": "attacker keeps signing until the verifier refreshes the DID doc"})
         series.append({"scheme": "key-on-platform", "policy": policy, "t": t_axis,
                        "accepted": acc_axis})
+
+    # Short-lived credential: issuer-signed {key, exp}; revocation = no further issuance.
+    clock = Clock()
+    issuer, sk = SigningKey.generate(), SigningKey.generate()
+    y = sk.verify_key.encode()
+    v = Verifier(AIR, [AGENT_DID], resolver=StaticDid(AGENT_DID, y), clock=clock,
+                 key_ttl=10**9)
+    cred = {"key": y.hex(), "exp": T0 + CRED_LIFETIME}       # issued at t=0 (worst case)
+    cred_sig = issuer.sign(jcs(cred)).signature
+
+    def accepts(sm, c=cred, sig=cred_sig) -> bool:
+        try:
+            issuer.verify_key.verify(jcs(c), sig)
+        except BadSignatureError:
+            return False
+        return clock() < c["exp"] and bytes.fromhex(c["key"]) == y and v.verify(sm, AIR).ok
+
+    accepted, t_axis, acc_axis, last = 0, [0], [0], None
+    for s in range(HORIZON):
+        clock.t = T0 + s + 1
+        m = build_message(payment(AIR, 1, ref=f"c{s}"), AIR, key_id(y), iat=int(clock()))
+        if accepts(attach_sig(m, sk.sign(signing_bytes(m)).signature)):
+            accepted += 1
+            last = s + 1
+        if s % 60 == 59:
+            t_axis.append(s + 1)
+            acc_axis.append(accepted)
+    rows.append({"scheme": "short-lived-credential", "verifier_policy": "5 min credential",
+                 "attempts": HORIZON, "accepted_new_signatures": accepted,
+                 "exposure_s": last or 0,
+                 "note": "issuance stops at revocation; the held credential lives on"})
+    series.append({"scheme": "short-lived-credential", "policy": "5 min credential",
+                   "t": t_axis, "accepted": acc_axis})
     return rows, series
 
 
