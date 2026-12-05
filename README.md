@@ -110,11 +110,9 @@ verifier/       V library: PyNaCl verify + replay cache + did:web key pinning
 agents/         NLIP merchants (nlip_server apps) and the scripted travel agent
 baselines/      B1, B3, B4 and Ours behind one Signer interface
 eval/           attacks, budget probing, revocation, recovery, accountability, pairwise, latency
-paper/          the report (ACM sigconf, theorems with proofs in the appendix): `make paper`
 ```
 
-See `paper/main.tex` for the design and security analysis (theorems, proofs in the
-appendix), `docs/IMPLEMENTATION_NOTES.md` for where the implementation made decisions the
+See `docs/IMPLEMENTATION_NOTES.md` for where the implementation made decisions the
 original spec (`SPEC.md`) left open, and `docs/RELATED_WORK.md` for reading notes.
 
 ## Simulated parts (stated in the report)

@@ -4,7 +4,7 @@ PY      := .venv/bin/python
 SIDECAR := sidecar/target/release/sidecar
 KEYS    := keys
 
-.PHONY: sidecar keys keys-force up down demo eval paper test test-rust test-py lint clean eval-llm
+.PHONY: sidecar keys keys-force up down demo eval test test-rust test-py lint clean eval-llm
 
 $(SIDECAR): $(wildcard sidecar/src/*.rs) sidecar/Cargo.toml
 	cd sidecar && cargo build --release
@@ -53,8 +53,3 @@ eval: $(SIDECAR)
 eval-llm: $(SIDECAR)
 	$(PY) -m eval.llm_attacks --live --adaptive --campaigns 5 --rounds 5
 
-## The report: copies the figures from results/ and builds paper/main.pdf (needs TeX Live
-## with acmart, or upload paper/ to Overleaf).
-paper:
-	cp results/fig_revocation.pdf paper/figures/
-	cd paper && latexmk -pdf -interaction=nonstopmode main.tex
